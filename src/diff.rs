@@ -125,6 +125,22 @@ impl FileComparison {
         })
     }
 
+    /// True when this comparison was built from exactly these pane texts. Block actions use its
+    /// line ranges, so they must never run against a comparison of different text (B06).
+    pub fn matches_texts(&self, texts: &[&str]) -> bool {
+        texts.len() == self.original_lines.len()
+            && texts.iter().zip(&self.original_lines).all(|(text, lines)| {
+                let mut rest = *text;
+                for line in lines {
+                    match rest.strip_prefix(line.as_str()) {
+                        Some(tail) => rest = tail,
+                        None => return false,
+                    }
+                }
+                rest.is_empty()
+            })
+    }
+
     pub fn rows_text(&self, pane: usize) -> String {
         self.rows
             .iter()
@@ -1070,6 +1086,18 @@ mod tests {
         let c = compare(&["a\n\nb\n".into(), "a\n\nB\n".into()], true);
         assert_eq!(c.changes.len(), 1, "real differences are still found");
     }
+    #[test]
+    fn a_comparison_knows_which_texts_it_was_built_from() {
+        let texts = ["a\r\nb\n".to_owned(), "a\nb".to_owned()];
+        let c = compare(&texts, false);
+        assert!(c.matches_texts(&["a\r\nb\n", "a\nb"]));
+        assert!(!c.matches_texts(&["a\r\nb\n", "a\nb\n"]), "extra text");
+        assert!(!c.matches_texts(&["a\r\n", "a\nb"]), "missing text");
+        assert!(!c.matches_texts(&["a\r\nb\n"]), "wrong pane count");
+        assert!(compare(&["".into(), "".into()], false).matches_texts(&["", ""]));
+        assert!(!FileComparison::default().matches_texts(&["x", "y"]));
+    }
+
     #[test]
     fn empty_and_single_inputs_are_safe() {
         assert!(compare(&[], false).rows.is_empty());

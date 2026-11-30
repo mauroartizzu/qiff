@@ -30,3 +30,7 @@ Known issues found while working:
 | B05 | done | see log | `every_binding_triggers_only_its_own_command`, `save_as_does_not_also_save_and_redo_does_not_also_undo` | One declarative table in `app/shortcuts.rs` with exact modifier matching. |
 | B16 | done | same commit as B05 | table uses `Modifiers::COMMAND` | Not verifiable on a Mac in CI; the UI test now sends `COMMAND`. |
 | B17 | done | same commit as B05 | `undo_and_redo_are_left_to_other_text_fields` | Dialog modality covers the unsaved-changes and changed-on-disk dialogs. Find, Preferences and Shortcuts windows are not modal. |
+
+Finding while doing B06: I3 as written in the plan (3-4 inputs) is false. Hunks are defined against pane A, so copying a hunk between two other panes can change the alignment and never converge (shrunk example: `["\na", "a\na\n\n\n", "\na\n"]`, copy pane 2 to pane 3). I3 now covers two inputs; the 3-4 input version belongs with pair comparison in Phase 2 (4.3/4.4).
+
+| B06 | done | see log | `a_comparison_knows_which_texts_it_was_built_from`, `block_actions_never_use_ranges_from_an_older_text` | `FileComparison::matches_texts` checked before every block action; stale -> refresh synchronously and refuse once. Block copy/delete/undo now refresh the comparison synchronously (one comparison on the UI thread per action; typing still uses the background job). |

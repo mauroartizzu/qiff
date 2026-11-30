@@ -1,6 +1,9 @@
 use crate::app::*;
 use eframe::egui::{self};
-use qiff::model::{self, InputKind, View, Workspace};
+use qiff::{
+    diff,
+    model::{self, InputKind, View, Workspace},
+};
 
 impl QiffApp {
     pub(crate) fn action(&mut self, action: Action, ctx: &egui::Context) {
@@ -238,7 +241,7 @@ impl QiffApp {
                     "{}: {description}",
                     if back { "Undone" } else { "Redone" }
                 ));
-                self.schedule();
+                self.refresh_comparison();
             }
             None => self.toast(if back {
                 "Nothing to undo"
@@ -327,8 +330,44 @@ impl QiffApp {
         true
     }
 
+    /// B06: block actions use line ranges from the last comparison. If a pane was edited since, refresh
+    /// the comparison now and tell the caller to drop the action instead of editing the wrong lines.
+    pub(crate) fn refuse_stale(&mut self) -> bool {
+        let View::Files { panes, comparison } = &self.workspace().view else {
+            return false;
+        };
+        let texts: Vec<&str> = panes.iter().map(|p| p.text.as_str()).collect();
+        if comparison.matches_texts(&texts) {
+            return false;
+        }
+        self.refresh_comparison();
+        self.toast("The comparison was out of date and has been refreshed. Nothing was changed; try again.");
+        true
+    }
+
+    /// Recompute the comparison now, on this thread, so the next block action sees current ranges.
+    /// The background job still runs after typing; this is for one-shot edits like block copies.
+    pub(crate) fn refresh_comparison(&mut self) {
+        let options = diff::Options {
+            ignore_blank: self.workspace().ignore_blank,
+            ignore_eol: self.workspace().ignore_eol,
+        };
+        let workspace = self.workspace_mut();
+        let View::Files { panes, comparison } = &mut workspace.view else {
+            return;
+        };
+        let owned: Vec<String> = panes.iter().map(|p| p.text.clone()).collect();
+        *comparison = diff::compare_with(&owned, &options);
+        if workspace
+            .selected_change
+            .is_some_and(|c| c >= comparison.changes.len())
+        {
+            workspace.selected_change = comparison.changes.len().checked_sub(1);
+        }
+    }
+
     pub(crate) fn replace(&mut self, source: usize, destination: usize) {
-        if self.refuse_read_only(destination) {
+        if self.refuse_read_only(destination) || self.refuse_stale() {
             return;
         }
         let title = {
@@ -352,11 +391,11 @@ impl QiffApp {
             title
         };
         self.toast(title);
-        self.schedule();
+        self.refresh_comparison();
     }
 
     pub(crate) fn drop_block(&mut self, change: usize, pane: usize) {
-        if self.refuse_read_only(pane) {
+        if self.refuse_read_only(pane) || self.refuse_stale() {
             return;
         }
         let label = {
@@ -372,7 +411,7 @@ impl QiffApp {
             label
         };
         self.toast(label);
-        self.schedule();
+        self.refresh_comparison();
     }
 
     pub(crate) fn change_rows(&self) -> Vec<ChangeRow> {

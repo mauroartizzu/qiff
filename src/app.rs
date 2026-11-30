@@ -145,6 +145,33 @@ mod ui_tests {
         assert!(app.workspace().undo.is_empty());
     }
 
+    /// B06: insert a line, then copy a block before the new comparison arrives. The copy used the old
+    /// line ranges and edited the wrong line; now it is refused and the comparison refreshed.
+    #[test]
+    fn block_actions_never_use_ranges_from_an_older_text() {
+        let ctx = egui::Context::default();
+        let mut app = QiffApp::new(&ctx, None, false);
+        app.workspace_mut().selected_change = Some(0);
+        let before: Vec<String> = (0..4).map(|p| pane_text(&app, p)).collect();
+        // Edit pane A without waiting for the background comparison.
+        if let View::Files { panes, .. } = &mut app.workspace_mut().view {
+            panes[0].text.insert_str(0, "an inserted first line\n");
+        }
+        let edited = pane_text(&app, 0);
+        app.replace(1, 0);
+        app.drop_block(0, 3);
+        assert_eq!(pane_text(&app, 0), edited, "the copy was refused");
+        assert_eq!(pane_text(&app, 3), before[3], "the delete was refused");
+        // The refresh made the comparison current, so the same action now works.
+        app.workspace_mut().selected_change = Some(0);
+        app.replace(1, 0);
+        assert_ne!(
+            pane_text(&app, 0),
+            edited,
+            "the action now runs on a current comparison"
+        );
+    }
+
     /// Frame-time probe: `cargo test --release frame_time -- --ignored --nocapture`.
     #[test]
     #[ignore]
