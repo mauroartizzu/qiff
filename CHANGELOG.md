@@ -6,6 +6,8 @@ The release workflow publishes the section matching the pushed tag as the GitHub
 
 ## [Unreleased]
 
+## [0.2.5] - 2026-11-30
+
 ### Changed
 - Pane colours now come from the mascot's four crest feathers: blue, green, orange and yellow.
 
@@ -64,7 +66,8 @@ The release workflow publishes the section matching the pushed tag as the GitHub
 - Linux desktop entry and icon, user install script, and `.deb` package.
 - Release binaries for Linux, Windows and macOS (Intel and Apple Silicon).
 
-[Unreleased]: https://github.com/mauroartizzu/qiff/compare/v0.2.4...HEAD
+[Unreleased]: https://github.com/mauroartizzu/qiff/compare/v0.2.5...HEAD
+[0.2.5]: https://github.com/mauroartizzu/qiff/compare/v0.2.4...v0.2.5
 [0.2.4]: https://github.com/mauroartizzu/qiff/compare/v0.2.3...v0.2.4
 [0.2.3]: https://github.com/mauroartizzu/qiff/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/mauroartizzu/qiff/compare/v0.2.1...v0.2.2
