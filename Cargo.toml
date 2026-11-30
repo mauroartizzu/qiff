@@ -38,3 +38,7 @@ assets = [
     ["assets/qiff-mascot.png", "usr/share/icons/hicolor/256x256/apps/qiff.png", "644"],
     ["README.md", "usr/share/doc/qiff/README.md", "644"],
 ]
+
+# egui is very slow unoptimized; keep `cargo run` usable while our own crate still builds fast.
+[profile.dev.package."*"]
+opt-level = 2
