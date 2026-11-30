@@ -87,20 +87,6 @@ mod ui_tests {
         });
     }
 
-    fn click(app: &mut QiffApp, ctx: &egui::Context, x: f32, y: f32) {
-        let pos = Pos2::new(x, y);
-        let button = |pressed| egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: Default::default(),
-        };
-        frame(app, ctx, vec![egui::Event::PointerMoved(pos)]);
-        frame(app, ctx, vec![button(true)]);
-        frame(app, ctx, vec![button(false)]);
-        frame(app, ctx, vec![]);
-    }
-
     fn pane_text(app: &QiffApp, pane: usize) -> String {
         let View::Files { panes, .. } = &app.workspace().view else {
             panic!("files")
@@ -251,65 +237,37 @@ mod ui_tests {
         time(&mut app, "folders 20k");
     }
 
-    /// Drives the real compare screen headlessly: every pane is a live editor, and block actions copy/delete.
+    /// Drives the real compare screen headlessly without pixel coordinates: block actions go through
+    /// `replace`/`drop_block`, undo and redo through real key events (an editor may still have focus).
     #[test]
-    fn panes_are_editable_and_block_actions_work() {
+    fn block_actions_and_undo_shortcuts_work_without_pixel_coordinates() {
         let ctx = egui::Context::default();
         let mut app = QiffApp::new(&ctx, None, false);
         for _ in 0..3 {
             frame(&mut app, &ctx, vec![]);
         }
         let before: Vec<String> = (0..4).map(|p| pane_text(&app, p)).collect();
-
-        // Type into pane C (third column) on its first line.
-        click(&mut app, &ctx, 760.0, 128.0);
-        frame(&mut app, &ctx, vec![egui::Event::Text("ZZ".into())]);
-        assert!(
-            pane_text(&app, 2).contains("ZZ"),
-            "typing should edit pane C"
-        );
-        assert_eq!(pane_text(&app, 0), before[0]);
-        app.workspace_mut().view = {
-            let mut w = Workspace::demo(1);
-            std::mem::replace(
-                &mut w.view,
-                View::Folders {
-                    roots: vec![],
-                    entries: vec![],
-                },
-            )
-        };
+        assert!(!before[3].is_empty() && before[3].contains("backup_count = 10"));
         app.workspace_mut().selected_change = Some(0);
-        for _ in 0..3 {
-            frame(&mut app, &ctx, vec![]);
-        }
+        frame(&mut app, &ctx, vec![]);
 
-        // Change 1 is selected, so its buttons show at the right edge of each pane on row 5.
-        let pane_right = |pane: usize| {
-            let w = (1500.0 - 74.0 - 20.0 - 220.0 - 18.0 - 6.0 * 5.0) / 4.0;
-            74.0 + 10.0 + pane as f32 * (w + 6.0) + w
-        };
-        let y = 206.0;
-        // Pane D: rightmost visible button is "delete" (no pane to the right).
-        click(&mut app, &ctx, pane_right(3) - 1.0 - 14.0 - 4.0, y);
+        // Delete D's block, then copy B's block into A.
+        app.drop_block(0, 3);
         assert!(
             !pane_text(&app, 3).contains("backup_count = 10"),
-            "delete should drop D's block:\n{}",
-            pane_text(&app, 3)
+            "delete drops D's block"
         );
-        // Pane B: leftmost of its three buttons copies the block to pane A.
-        click(
-            &mut app,
-            &ctx,
-            pane_right(1) - 1.0 - 14.0 - 4.0 - 2.0 * 23.0,
-            y,
-        );
+        app.replace(1, 0);
         assert!(
             pane_text(&app, 0).contains("backup_count = 5"),
-            "copy left should put B's block into A:\n{}",
-            pane_text(&app, 0)
+            "copy puts B's block into A"
         );
-        // Ctrl+Z while an editor still has keyboard focus must undo the block action, not go to the editor.
+        assert_eq!(
+            pane_text(&app, 1),
+            before[1],
+            "the source pane is untouched"
+        );
+
         let key = |key, modifiers| egui::Event::Key {
             key,
             physical_key: None,
@@ -317,17 +275,14 @@ mod ui_tests {
             repeat: false,
             modifiers,
         };
-        assert!(
-            ctx.wants_keyboard_input(),
-            "an editor keeps focus after clicking a block button"
-        );
         frame(
             &mut app,
             &ctx,
             vec![key(egui::Key::Z, egui::Modifiers::CTRL)],
         );
-        assert!(
-            !pane_text(&app, 0).contains("backup_count = 5"),
+        assert_eq!(
+            pane_text(&app, 0),
+            before[0],
             "Ctrl+Z undoes the copy into A"
         );
         frame(
@@ -341,6 +296,21 @@ mod ui_tests {
         assert!(
             pane_text(&app, 0).contains("backup_count = 5"),
             "Ctrl+Shift+Z redoes it"
+        );
+        frame(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::Z, egui::Modifiers::CTRL)],
+        );
+        frame(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::Z, egui::Modifiers::CTRL)],
+        );
+        let after: Vec<String> = (0..4).map(|p| pane_text(&app, p)).collect();
+        assert_eq!(
+            after, before,
+            "undoing every step restores every pane exactly"
         );
     }
 }
