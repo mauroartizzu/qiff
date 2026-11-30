@@ -1,0 +1,40 @@
+[package]
+name = "qiff"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "A fast four-way file and folder comparison and merge tool"
+license = "MIT OR Apache-2.0"
+authors = ["Mauro Artizzu"]
+repository = "https://github.com/mauroartizzu/qiff"
+homepage = "https://github.com/mauroartizzu/qiff"
+readme = "README.md"
+keywords = ["diff", "merge", "compare", "egui", "meld"]
+categories = ["development-tools", "text-processing", "gui"]
+default-run = "qiff"
+exclude = ["/.github", "/docs", "/scripts"]
+
+[dependencies]
+eframe = { version = "0.32.3", default-features = false, features = ["default_fonts", "glow", "__screenshot", "wayland", "x11", "serde"] }
+egui = { version = "0.32.3", features = ["serde"] }
+similar = "2.7"
+image = { version = "0.25", default-features = false, features = ["png"] }
+serde = { version = "1", features = ["derive"] }
+paste = "1"
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 1
+
+# `cargo deb` builds the Debian/Ubuntu package attached to each release.
+[package.metadata.deb]
+section = "devel"
+extended-description = "Compare two, three or four files or folders side by side, edit every pane in place, and move or delete changed blocks between versions."
+assets = [
+    ["target/release/qiff", "usr/bin/", "755"],
+    ["packaging/linux/qiff.desktop", "usr/share/applications/", "644"],
+    ["assets/qiff-mascot.png", "usr/share/icons/hicolor/256x256/apps/qiff.png", "644"],
+    ["README.md", "usr/share/doc/qiff/README.md", "644"],
+]

@@ -1,0 +1,99 @@
+use eframe::egui::{self, Color32, FontFamily, FontId, Stroke, TextStyle};
+
+pub fn color(rgb: u32) -> Color32 { Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8) }
+macro_rules! theme_color {
+    ($name:ident, $dark:expr, $light:expr) => {
+        pub static $name: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new($dark);
+        paste::paste! {
+            pub fn [<$name:lower>]() -> Color32 { color($name.load(std::sync::atomic::Ordering::Relaxed)) }
+            pub fn [<set_ $name:lower>](light: bool) { $name.store(if light { $light } else { $dark }, std::sync::atomic::Ordering::Relaxed); }
+        }
+    };
+}
+theme_color!(BG, 0x11151f, 0xf6f3f7);
+theme_color!(RAIL, 0x0c1019, 0xece6f0);
+theme_color!(SURFACE, 0x1a202d, 0xfffdff);
+theme_color!(RAISED, 0x283044, 0xeee8f2);
+theme_color!(TEXT, 0xf2eff5, 0x292435);
+theme_color!(MUTED, 0xa29caf, 0x6c6276);
+theme_color!(FAINT, 0x686477, 0x938699);
+theme_color!(BORDER, 0x363d51, 0xdad1df);
+pub const ACCENT: Color32 = Color32::from_rgb(148, 142, 255);
+pub const TEAL: Color32 = Color32::from_rgb(98, 216, 190);
+pub const VIOLET: Color32 = Color32::from_rgb(215, 153, 244);
+pub const AMBER: Color32 = Color32::from_rgb(246, 192, 121);
+pub const BRAND_WASH: Color32 = Color32::from_rgb(45, 39, 68);
+pub const INSERT_BG: Color32 = Color32::from_rgb(26, 48, 43);
+pub const INSERT_FG: Color32 = Color32::from_rgb(139, 224, 192);
+pub const DELETE_BG: Color32 = Color32::from_rgb(56, 35, 45);
+pub const DELETE_FG: Color32 = Color32::from_rgb(241, 155, 170);
+pub const CHANGE_BG: Color32 = Color32::from_rgb(51, 46, 38);
+pub const CHANGE_FG: Color32 = Color32::from_rgb(239, 193, 126);
+
+static LIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Accent colors used as text: darkened on the light palette so they stay readable.
+pub fn ink(c: Color32) -> Color32 { if LIGHT.load(std::sync::atomic::Ordering::Relaxed) { c.lerp_to_gamma(Color32::BLACK, 0.45) } else { c } }
+
+pub fn configure(ctx: &egui::Context, light: bool) {
+    LIGHT.store(light, std::sync::atomic::Ordering::Relaxed);
+    set_bg(light); set_rail(light); set_surface(light); set_raised(light);
+    set_text(light); set_muted(light); set_faint(light); set_border(light);
+    let mut style = (*ctx.style()).clone();
+    ctx.options_mut(|options| {
+        options.warn_on_id_clash = false;
+    });
+    style.visuals = if light { egui::Visuals::light() } else { egui::Visuals::dark() };
+    style.visuals.window_fill = bg();
+    style.visuals.panel_fill = bg();
+    style.visuals.faint_bg_color = surface();
+    style.visuals.extreme_bg_color = bg();
+    style.visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, text());
+    style.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, border());
+    style.visuals.widgets.inactive.bg_fill = raised();
+    style.visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, text());
+    style.visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, border());
+    style.visuals.widgets.hovered.bg_fill = if light { color(0xe6def0) } else { color(0x38334f) };
+    style.visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, text());
+    style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ACCENT);
+    style.visuals.widgets.active.bg_fill = ACCENT;
+    style.visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, text());
+    style.visuals.selection.bg_fill = ACCENT.gamma_multiply(0.28);
+    style.visuals.selection.stroke = Stroke::new(1.0_f32, text());
+    style.visuals.window_stroke = Stroke::new(1.0_f32, border());
+    style.visuals.window_corner_radius = egui::CornerRadius::same(14);
+    style.visuals.menu_corner_radius = egui::CornerRadius::same(10);
+    style.visuals.widgets.noninteractive.corner_radius = egui::CornerRadius::same(7);
+    style.visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(7);
+    style.visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(7);
+    style.visuals.widgets.active.corner_radius = egui::CornerRadius::same(7);
+    style.text_styles = [
+        (TextStyle::Body, FontId::new(13.0, FontFamily::Proportional)),
+        (TextStyle::Button, FontId::new(12.0, FontFamily::Proportional)),
+        (TextStyle::Heading, FontId::new(22.0, FontFamily::Proportional)),
+        (TextStyle::Monospace, FontId::new(12.5, FontFamily::Monospace)),
+        (TextStyle::Small, FontId::new(10.5, FontFamily::Proportional)),
+    ].into();
+    style.spacing.item_spacing = egui::Vec2::new(9.0, 8.0);
+    style.spacing.button_padding = egui::Vec2::new(13.0, 8.0);
+    ctx.set_style(style);
+}
+
+pub fn pane_color(index: usize) -> Color32 {
+    match index { 0 => ACCENT, 1 => TEAL, 2 => VIOLET, _ => AMBER }
+}
+pub fn pane_letter(index: usize) -> char { (b'A' + index.min(3) as u8) as char }
+
+pub fn button(label: impl Into<egui::WidgetText>) -> egui::Button<'static> {
+    egui::Button::new(label).fill(raised()).stroke(Stroke::new(1.0_f32, border()))
+}
+pub fn primary(label: impl Into<egui::WidgetText>) -> egui::Button<'static> {
+    egui::Button::new(label.into().color(color(0x1b1630))).fill(ACCENT).stroke(Stroke::new(1.0_f32, ACCENT)).corner_radius(8.0)
+}
+pub fn icon(label: impl Into<egui::WidgetText>) -> egui::Button<'static> {
+    egui::Button::new(label).fill(raised()).stroke(Stroke::new(1.0_f32, border()))
+}
+pub fn pill(ui: &mut egui::Ui, label: &str, tint: Color32) {
+    egui::Frame::new().fill(tint.gamma_multiply(0.15)).corner_radius(9.0).inner_margin(egui::Margin::symmetric(8, 3)).show(ui, |ui| {
+        ui.label(egui::RichText::new(label).size(10.0).color(ink(tint)));
+    });
+}
