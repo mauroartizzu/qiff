@@ -17,7 +17,7 @@ exclude = ["/.github", "/docs", "/scripts"]
 [dependencies]
 eframe = { version = "0.32.3", default-features = false, features = ["default_fonts", "glow", "__screenshot", "wayland", "x11", "serde"] }
 egui = { version = "0.32.3", features = ["serde"] }
-similar = "2.7"
+similar = "3.2"
 image = { version = "0.25", default-features = false, features = ["png"] }
 serde = { version = "1", features = ["derive"] }
 paste = "1"
