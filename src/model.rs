@@ -83,15 +83,22 @@ pub fn from_paths(id: u64, paths: Vec<PathBuf>) -> Result<Workspace, String> {
         return Ok(Workspace { id, title: "Folder comparison".into(), view: View::Folders { roots: paths, entries: Vec::new() }, selected_change: None, selected_entry: None, scroll_to_change: false, focused_pane: 0, show_map: true, generation: 0, busy: true, last_activity: 0.0, ignore_blank: false, changes_only: false, query: String::new(), error: None, collapsed: HashSet::new() });
     }
     let mut panes = Vec::new();
-    for path in paths {
+    let title = paths[0].file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "File".into());
+    for (path, label) in paths.iter().cloned().zip(display_names(&paths)) {
         let bytes = std::fs::read(&path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
         if bytes[..bytes.len().min(4096)].contains(&0) { return Err(format!("{} looks like a binary file. Qiff compares text files.", path.display())); }
         if bytes.len() > 16 * 1024 * 1024 { return Err(format!("{} is larger than the 16 MB text-file limit.", path.display())); }
         let text = String::from_utf8_lossy(&bytes).into_owned();
-        let label = path.file_name().and_then(|s| s.to_str()).unwrap_or("File").to_owned();
         panes.push(Pane { path: Some(path), label, saved: text.clone(), text });
     }
-    Ok(Workspace { id, title: format!("{} · {} versions", panes[0].label, panes.len()), view: View::Files { panes, comparison: FileComparison::default() }, selected_change: Some(0), selected_entry: None, scroll_to_change: false, focused_pane: 0, show_map: true, generation: 0, busy: true, last_activity: 0.0, ignore_blank: false, changes_only: false, query: String::new(), error: None, collapsed: HashSet::new() })
+    Ok(Workspace { id, title: format!("{title} · {} versions", panes.len()), view: View::Files { panes, comparison: FileComparison::default() }, selected_change: Some(0), selected_entry: None, scroll_to_change: false, focused_pane: 0, show_map: true, generation: 0, busy: true, last_activity: 0.0, ignore_blank: false, changes_only: false, query: String::new(), error: None, collapsed: HashSet::new() })
+}
+
+/// Pane titles: each input's file or folder name, or the full paths when two names are the same.
+pub fn display_names(paths: &[PathBuf]) -> Vec<String> {
+    let names: Vec<String> = paths.iter().map(|p| p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned())).collect();
+    let unique = names.iter().collect::<HashSet<_>>().len() == names.len();
+    if unique { names } else { paths.iter().map(|p| p.display().to_string()).collect() }
 }
 
 /// Indices of folder entries to show: a filtered flat list while searching, otherwise the tree minus collapsed subtrees.
@@ -180,6 +187,13 @@ mod tests {
         assert!(from_paths(1, vec![files[0].clone(), root.join("missing.txt")]).is_err());
         assert!(from_paths(1, vec![files[0].clone(), root.join("folder 0")]).is_err());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn display_names_use_folder_names_unless_they_clash() {
+        let paths = |v: &[&str]| v.iter().map(PathBuf::from).collect::<Vec<_>>();
+        assert_eq!(display_names(&paths(&["/dir1", "/x/dir2/"])), ["dir1", "dir2"]);
+        assert_eq!(display_names(&paths(&["/path1/dir", "/path2/dir", "/path3/other"])), ["/path1/dir", "/path2/dir", "/path3/other"]);
     }
 
     #[test]

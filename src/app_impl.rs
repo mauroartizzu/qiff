@@ -331,8 +331,7 @@ impl QiffApp {
             };
             ui.scope_builder(egui::UiBuilder::new().max_rect(header.shrink2(Vec2::new(8.0, 3.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                ui.label(RichText::new(pane_letter(pane).to_string()).size(11.0).strong().color(ink(pane_color(pane))));
-                let name = ui.add(egui::Label::new(RichText::new(&label).size(12.0).color(text())).sense(Sense::click()).truncate());
+                let name = ui.add(egui::Label::new(RichText::new(&label).size(12.0).strong().color(ink(pane_color(pane)))).sense(Sense::click()).truncate());
                 if name.on_hover_text(path.unwrap_or_else(|| label.clone())).clicked() { self.workspace_mut().focused_pane = pane; }
                 if modified { ui.label(RichText::new("modified").size(10.0).color(ink(AMBER))); }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -342,7 +341,7 @@ impl QiffApp {
                             ui.label(RichText::new("Replace the selected change here with:").size(11.0).color(muted()));
                             for (source, source_label) in labels.iter().enumerate() {
                                 if source == pane { continue; }
-                                if ui.button(format!("{}   {}", pane_letter(source), source_label)).clicked() { take = Some((source, pane)); ui.close(); }
+                                if ui.button(RichText::new(source_label).color(ink(pane_color(source)))).clicked() { take = Some((source, pane)); ui.close(); }
                             }
                         }).response.on_hover_text("Copy the selected change from any other pane into this one");
                     });
@@ -572,11 +571,14 @@ impl QiffApp {
             let View::Folders { roots, entries } = &workspace.view else { return };
             let count = roots.len();
             let searching = !workspace.query.is_empty();
+            let names = model::display_names(roots);
             let visible = model::visible_entries(entries, &workspace.collapsed, workspace.changes_only, &workspace.query);
             ui.horizontal_wrapped(|ui| {
-                for (index, root) in roots.iter().enumerate() {
-                    ui.label(RichText::new(format!("{}  {}", pane_letter(index), root.display())).size(11.0).color(ink(pane_color(index))));
+                for (index, (root, name)) in roots.iter().zip(&names).enumerate() {
+                    ui.label(RichText::new(name).size(12.0).strong().color(ink(pane_color(index)))).on_hover_text(root.display().to_string());
                 }
+            });
+            ui.horizontal(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.add(theme::button("Collapse all")).on_hover_text("Fold every folder - Left arrow folds the selected one").clicked() { fold_all = Some(true); }
                     if ui.add(theme::button("Expand all")).on_hover_text("Unfold every folder - Right arrow unfolds the selected one").clicked() { fold_all = Some(false); }
@@ -591,8 +593,12 @@ impl QiffApp {
                 let (head, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.0), Sense::hover());
                 let painter = ui.painter();
                 painter.text(Pos2::new(head.left() + 8.0, head.center().y), egui::Align2::LEFT_CENTER, "PATH", FontId::proportional(10.0), muted());
-                for index in 0..count {
-                    painter.text(Pos2::new(head.left() + path_w + (index as f32 + 0.5) * col_w, head.center().y), egui::Align2::CENTER_CENTER, format!("{}  VERSION", pane_letter(index)), FontId::proportional(9.5), ink(pane_color(index)));
+                for (index, name) in names.iter().enumerate() {
+                    // Keep the end of long paths: that's the part that tells them apart.
+                    let fit = (col_w / 6.0) as usize;
+                    let chars = name.chars().count();
+                    let shown = if chars > fit { format!("…{}", name.chars().skip(chars + 1 - fit).collect::<String>()) } else { name.clone() };
+                    painter.text(Pos2::new(head.left() + path_w + (index as f32 + 0.5) * col_w, head.center().y), egui::Align2::CENTER_CENTER, shown, FontId::proportional(10.5), ink(pane_color(index)));
                 }
                 painter.text(Pos2::new(head.left() + path_w + count as f32 * col_w + status_w / 2.0, head.center().y), egui::Align2::CENTER_CENTER, "STATUS", FontId::proportional(10.0), muted());
                 ui.separator();

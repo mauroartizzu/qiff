@@ -6,6 +6,9 @@ The release workflow publishes the section matching the pushed tag as the GitHub
 
 ## [Unreleased]
 
+### Changed
+- Panes and folder columns are titled with the file or folder name instead of A / B / C / D; when names are the same, the full paths are shown.
+
 ## [0.2.1] - 2026-11-30
 
 ### Added
