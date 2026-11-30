@@ -8,6 +8,7 @@ The release workflow publishes the section matching the pushed tag as the GitHub
 
 ### Fixed
 - A pane's lines could be shown out of order (and copied to the wrong place) for some inputs with blank lines. (B01)
+- "Ignore blank lines" no longer scrambles line numbers and highlights: every line keeps its row, and blank-only differences are just not counted. (B10)
 
 ### Changed
 - Internal: CI checks `cargo fmt` and `clippy -D warnings`; the UI code is split into real modules (`app/`, `ui/`); byte-exact test fixtures and property tests for the comparison engine. No behaviour change.

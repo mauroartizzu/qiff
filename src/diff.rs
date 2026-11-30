@@ -156,14 +156,11 @@ struct PairRow {
     cells: Vec<PairCell>,
 }
 
-fn align_pair(base: &[String], other: &[String], ignore_blank: bool) -> Vec<PairRow> {
-    // Diff comparable lines, but retain their original indices for exact copying.
-    let base_indices: Vec<usize> = (0..base.len())
-        .filter(|i| !ignore_blank || !base[*i].trim().is_empty())
-        .collect();
-    let other_indices: Vec<usize> = (0..other.len())
-        .filter(|i| !ignore_blank || !other[*i].trim().is_empty())
-        .collect();
+fn align_pair(base: &[String], other: &[String]) -> Vec<PairRow> {
+    // Every line takes part in the alignment, so every line gets a row. "Ignore blank lines" only
+    // changes how a row is classified (see `compare`), never which rows exist (B10).
+    let base_indices: Vec<usize> = (0..base.len()).collect();
+    let other_indices: Vec<usize> = (0..other.len()).collect();
     let base_lines: Vec<&str> = base_indices.iter().map(|i| base[*i].as_str()).collect();
     let other_lines: Vec<&str> = other_indices.iter().map(|i| other[*i].as_str()).collect();
     let base_boundary = |index: usize| base_indices.get(index).copied().unwrap_or(base.len());
@@ -274,7 +271,7 @@ pub fn compare(texts: &[String], ignore_blank: bool) -> FileComparison {
     }
     let lines: Vec<Vec<String>> = texts.iter().map(|text| split_lines(text)).collect();
     let pairs: Vec<Vec<PairRow>> = (0..texts.len())
-        .map(|p| align_pair(&lines[0], &lines[p], ignore_blank))
+        .map(|p| align_pair(&lines[0], &lines[p]))
         .collect();
     let base_len = lines[0].len();
     // Per pane: pair rows grouped by base anchor, and the next real line boundary at each anchor (linear, not a scan per anchor).
@@ -397,11 +394,13 @@ pub fn compare(texts: &[String], ignore_blank: bool) -> FileComparison {
             .as_ref()
             .and_then(|cell| cell.text.as_ref())
             .map(|(_, text)| text.as_str());
+        let blank = |text: Option<&str>| text.is_none_or(|t| t.trim().is_empty());
         let changed = (1..texts.len()).any(|pane| {
-            base != cells[pane]
+            let other = cells[pane]
                 .as_ref()
                 .and_then(|cell| cell.text.as_ref())
-                .map(|(_, text)| text.as_str())
+                .map(|(_, text)| text.as_str());
+            base != other && !(ignore_blank && blank(base) && blank(other))
         });
         let change = if changed {
             match active {
@@ -884,6 +883,18 @@ mod tests {
         let c = compare(&["a\n\n".into(), "\n\n".into()], false);
         let order: Vec<usize> = c.rows.iter().filter_map(|r| r.cells[1].line).collect();
         assert_eq!(order, [0, 1]);
+    }
+    #[test]
+    fn ignored_blank_lines_still_get_rows() {
+        // B10: blank lines used to vanish from the rows, so numbers and highlights drifted.
+        let texts = ["one\n\ntwo\n".into(), "one\ntwo\n".into()];
+        let c = compare(&texts, true);
+        assert!(c.changes.is_empty());
+        let a: Vec<usize> = c.rows.iter().filter_map(|r| r.cells[0].line).collect();
+        assert_eq!(a, [0, 1, 2], "pane A's blank line keeps its row");
+        assert!(c.rows.iter().all(|r| r.change.is_none()));
+        let c = compare(&["a\n\nb\n".into(), "a\n\nB\n".into()], true);
+        assert_eq!(c.changes.len(), 1, "real differences are still found");
     }
     #[test]
     fn empty_and_single_inputs_are_safe() {

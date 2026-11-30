@@ -21,3 +21,4 @@ Known issues found while working:
 | Item | Status | Commit | Test | Notes |
 |---|---|---|---|---|
 | B01 | done | see log | `rows_keep_each_panes_lines_in_order`, `i1_rows_cover_every_line_in_order` | Cursors replace similar's op indices. |
+| B10 | done | see log | `ignored_blank_lines_still_get_rows`, `i1_rows_cover_every_line_when_ignoring_blanks` | Options now only classify rows. Ignored differences are not highlighted; a separate dim style is deferred to the Phase 3 visual system. |

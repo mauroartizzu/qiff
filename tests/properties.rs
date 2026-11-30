@@ -53,7 +53,6 @@ proptest! {
 
     /// I1 with "ignore blank lines" on (every line must still have a row).
     #[test]
-    #[ignore = "B10: ignored lines get no row"]
     fn i1_rows_cover_every_line_when_ignoring_blanks(texts in texts()) {
         let c = compare(&texts, true);
         for (pane, text) in texts.iter().enumerate() {
