@@ -15,7 +15,7 @@
 
 ---
 
-![qiff comparing four versions of a file](docs/screenshot.png)
+![qiff comparing four versions of a file](docs/screenshots/files-dark.png)
 
 ## Why this exists
 
@@ -29,11 +29,20 @@ It is written in Rust with [egui](https://github.com/emilk/egui), and most of th
 
 - **Two-, three- and four-way comparison** of text files, aligned line by line, with word-level highlights.
 - **Edit in place.** Every pane is a live editor; the comparison refreshes as you type, and filler rows keep all panes aligned.
-- **Block actions.** Hover a change for **◀ / ▶** (copy the block to the neighbouring pane) and **✕** (delete it from this pane). Each pane's **Take…** menu copies the selected change from *any* pane, for example A → D.
+- **Block actions.** Hover a change for **◀ / ▶** (copy the block to the neighbouring pane) and **✕** (delete it from this pane). Each pane's **Take…** menu copies the selected change from *any* pane. Everything can be undone (Ctrl+Z) and redone (Ctrl+Shift+Z).
+- **No surprises when saving.** qiff never autosaves: each pane shows *Unsaved* or *Saved*, and closing, reloading or quitting with unsaved edits asks first.
 - **Folder comparison.** Recursive scan across up to four roots shown as one foldable tree with a *same / changed / missing* column per input; find files with `*` / `?` wildcards; double-click a file to open it in the editor.
 - **Navigation.** Synchronised scrolling, overview map, change list, find, and keyboard shortcuts.
 - **Fast.** Comparison runs on a background thread (four 20,000-line files align in about 60 ms), and only visible rows are drawn.
 - Dark and light themes, optional blank-line filtering, wrapped read-only view.
+
+## Screenshots
+
+| Folder comparison | Light theme |
+|---|---|
+| ![Four release folders as one foldable tree with a state column per folder](docs/screenshots/folders.png) | ![Four-way file comparison on the light theme](docs/screenshots/files-light.png) |
+
+![Start screen: pick files or folders, or open the four-way example](docs/screenshots/start.png)
 
 ## Download
 
