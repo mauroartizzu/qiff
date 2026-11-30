@@ -481,6 +481,131 @@ pub fn save_pane(pane: &mut Pane) -> Result<(), String> {
     Ok(())
 }
 
+pub fn demo_texts() -> [String; 4] {
+    [
+        r#"// Workspace preferences
+[workspace]
+name = "Atlas"
+autosave = true
+backup_count = 3
+
+[editor]
+theme = "slate"
+font_size = 14
+line_height = 1.6
+show_guides = true
+
+[comparison]
+context_lines = 3
+ignore_whitespace = false
+wrap_text = false
+
+[notifications]
+build_complete = true
+review_requested = true
+
+fn apply_preferences(config: &Config) {
+    config.validate();
+    config.apply();
+    config.persist();
+}
+"#
+        .into(),
+        r#"// Workspace preferences
+[workspace]
+name = "Atlas"
+autosave = true
+backup_count = 5
+
+[editor]
+theme = "midnight"
+font_size = 15
+line_height = 1.6
+show_guides = true
+highlight_current_line = true
+
+[comparison]
+context_lines = 5
+ignore_whitespace = true
+wrap_text = true
+
+[notifications]
+build_complete = true
+review_requested = false
+
+fn apply_preferences(config: &Config) {
+    config.validate();
+    config.apply();
+    config.persist();
+    telemetry.record("preferences_applied");
+}
+"#
+        .into(),
+        r#"// Workspace preferences
+[workspace]
+name = "Atlas"
+autosave = true
+backup_count = 5
+sync_settings = true
+
+[editor]
+theme = "midnight"
+font_size = 15
+line_height = 1.7
+show_guides = true
+highlight_current_line = true
+
+[comparison]
+context_lines = 5
+ignore_whitespace = true
+wrap_text = true
+inline_changes = true
+
+[notifications]
+build_complete = true
+review_requested = true
+
+fn apply_preferences(config: &Config) {
+    config.validate();
+    config.apply();
+    config.persist();
+}
+"#
+        .into(),
+        r#"// Workspace preferences
+[workspace]
+name = "Atlas"
+autosave = true
+backup_count = 10
+
+[editor]
+theme = "midnight"
+font_size = 15
+line_height = 1.7
+show_guides = false
+highlight_current_line = true
+
+[comparison]
+context_lines = 5
+ignore_whitespace = true
+wrap_text = true
+inline_changes = true
+
+[notifications]
+build_complete = true
+review_requested = false
+
+fn apply_preferences(config: &Config) {
+    config.validate();
+    config.apply();
+    config.persist();
+    telemetry.record("preferences_applied");
+}
+"#
+        .into(),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -654,129 +779,4 @@ mod tests {
             glob("a*b*c", "axxbyyc") && !glob("a*b*c", "axxbyy") && glob("*", "") && !glob("?", "")
         );
     }
-}
-
-pub fn demo_texts() -> [String; 4] {
-    [
-        r#"// Workspace preferences
-[workspace]
-name = "Atlas"
-autosave = true
-backup_count = 3
-
-[editor]
-theme = "slate"
-font_size = 14
-line_height = 1.6
-show_guides = true
-
-[comparison]
-context_lines = 3
-ignore_whitespace = false
-wrap_text = false
-
-[notifications]
-build_complete = true
-review_requested = true
-
-fn apply_preferences(config: &Config) {
-    config.validate();
-    config.apply();
-    config.persist();
-}
-"#
-        .into(),
-        r#"// Workspace preferences
-[workspace]
-name = "Atlas"
-autosave = true
-backup_count = 5
-
-[editor]
-theme = "midnight"
-font_size = 15
-line_height = 1.6
-show_guides = true
-highlight_current_line = true
-
-[comparison]
-context_lines = 5
-ignore_whitespace = true
-wrap_text = true
-
-[notifications]
-build_complete = true
-review_requested = false
-
-fn apply_preferences(config: &Config) {
-    config.validate();
-    config.apply();
-    config.persist();
-    telemetry.record("preferences_applied");
-}
-"#
-        .into(),
-        r#"// Workspace preferences
-[workspace]
-name = "Atlas"
-autosave = true
-backup_count = 5
-sync_settings = true
-
-[editor]
-theme = "midnight"
-font_size = 15
-line_height = 1.7
-show_guides = true
-highlight_current_line = true
-
-[comparison]
-context_lines = 5
-ignore_whitespace = true
-wrap_text = true
-inline_changes = true
-
-[notifications]
-build_complete = true
-review_requested = true
-
-fn apply_preferences(config: &Config) {
-    config.validate();
-    config.apply();
-    config.persist();
-}
-"#
-        .into(),
-        r#"// Workspace preferences
-[workspace]
-name = "Atlas"
-autosave = true
-backup_count = 10
-
-[editor]
-theme = "midnight"
-font_size = 15
-line_height = 1.7
-show_guides = false
-highlight_current_line = true
-
-[comparison]
-context_lines = 5
-ignore_whitespace = true
-wrap_text = true
-inline_changes = true
-
-[notifications]
-build_complete = true
-review_requested = false
-
-fn apply_preferences(config: &Config) {
-    config.validate();
-    config.apply();
-    config.persist();
-    telemetry.record("preferences_applied");
-}
-"#
-        .into(),
-    ]
 }

@@ -738,8 +738,8 @@ mod tests {
         let texts = ["a\nb\nc", "a\nB\nc", "a\nb\nc\nd", "a\nx\nb\nc"];
         for change in 0..c.changes.len() {
             for source in 0..4 {
-                for destination in 0..4 {
-                    let applied = c.replace_block(texts[destination], destination, change, source);
+                for (destination, text) in texts.iter().enumerate() {
+                    let applied = c.replace_block(text, destination, change, source);
                     assert!(
                         !applied.is_empty(),
                         "source {source}, destination {destination}, change {change}"
