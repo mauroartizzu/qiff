@@ -21,7 +21,7 @@
 
 Visual diff tools like Meld are great, but they stop at three panes, and their interfaces have not changed much in years. Reviewing a feature branch, a release candidate and the shipped build against the original means juggling several windows. qiff puts **four** versions side by side in one modern, fast window, and lets you fix things right there.
 
-**qiff is free and open source. No ads, no accounts, no telemetry: it never touches the network.**
+**qiff is free and open source. No ads, no accounts, no telemetry: it never touches the network unless you run `qiff --update`.**
 
 It is written in Rust with [egui](https://github.com/emilk/egui), and most of the code was written with AI coding assistants as a way of exploring Rust desktop development.
 
@@ -30,7 +30,7 @@ It is written in Rust with [egui](https://github.com/emilk/egui), and most of th
 - **Two-, three- and four-way comparison** of text files, aligned line by line, with word-level highlights.
 - **Edit in place.** Every pane is a live editor; the comparison refreshes as you type, and filler rows keep all panes aligned.
 - **Block actions.** Hover a change for **◀ / ▶** (copy the block to the neighbouring pane) and **✕** (delete it from this pane). Each pane's **Take…** menu copies the selected change from *any* pane, for example A → D.
-- **Folder comparison.** Recursive scan across up to four roots with *same / changed / missing* states; double-click a file to open it in the editor.
+- **Folder comparison.** Recursive scan across up to four roots shown as one foldable tree with a *same / changed / missing* column per input; find files with `*` / `?` wildcards; double-click a file to open it in the editor.
 - **Navigation.** Synchronised scrolling, overview map, change list, find, and keyboard shortcuts.
 - **Fast.** Comparison runs on a background thread (four 20,000-line files align in about 60 ms), and only visible rows are drawn.
 - Dark and light themes, optional blank-line filtering, wrapped read-only view.
@@ -75,6 +75,8 @@ qiff base.rs mine.rs theirs.rs         # three-way
 qiff v1/ v2/ v3/ v4/                   # four folders
 qiff -- -file-starting-with-dash.txt other.txt
 ```
+
+Update to the latest release with `qiff --update` (prebuilt Linux, Windows and macOS binaries; for the `.deb`, install the new package instead).
 
 All inputs must be the same kind (all files or all folders). Text files up to 16 MB are supported; binary files are detected and skipped.
 
