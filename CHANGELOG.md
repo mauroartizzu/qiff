@@ -6,6 +6,8 @@ The release workflow publishes the section matching the pushed tag as the GitHub
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-11-30
+
 ### Fixed
 - A pane's lines could be shown out of order (and copied to the wrong place) for some inputs with blank lines. (B01)
 - "Ignore blank lines" no longer scrambles line numbers and highlights: every line keeps its row, and blank-only differences are just not counted. (B10)
@@ -90,7 +92,8 @@ The release workflow publishes the section matching the pushed tag as the GitHub
 - Linux desktop entry and icon, user install script, and `.deb` package.
 - Release binaries for Linux, Windows and macOS (Intel and Apple Silicon).
 
-[Unreleased]: https://github.com/mauroartizzu/qiff/compare/v0.2.5...HEAD
+[Unreleased]: https://github.com/mauroartizzu/qiff/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/mauroartizzu/qiff/compare/v0.2.5...v0.3.0
 [0.2.5]: https://github.com/mauroartizzu/qiff/compare/v0.2.4...v0.2.5
 [0.2.4]: https://github.com/mauroartizzu/qiff/compare/v0.2.3...v0.2.4
 [0.2.3]: https://github.com/mauroartizzu/qiff/compare/v0.2.2...v0.2.3
