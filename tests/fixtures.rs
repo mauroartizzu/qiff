@@ -84,3 +84,21 @@ fn text_that_the_encoding_cannot_hold_is_refused_not_corrupted() {
     assert_eq!(std::fs::read(&path).unwrap(), b"caf\xE9\n");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// B22: the size limit is enforced from metadata, and UTF-16 (full of NULs) is not mistaken for binary.
+#[test]
+fn oversize_files_are_refused_and_utf16_is_not_binary() {
+    let dir = scratch("size");
+    let path = dir.join("big.txt");
+    let file = std::fs::File::create(&path).unwrap();
+    file.set_len(16 * 1024 * 1024 + 1).unwrap(); // sparse: nothing is written
+    let error = qiff::model::load_pane(path, "big".into()).err().unwrap();
+    assert!(error.contains("16 MB"), "{error}");
+    let utf16 = dir.join("utf16.txt");
+    std::fs::write(&utf16, [0xFF, 0xFE, b'h', 0, b'i', 0]).unwrap();
+    assert_eq!(
+        qiff::model::load_pane(utf16, "u".into()).unwrap().text,
+        "hi"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}

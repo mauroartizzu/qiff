@@ -468,7 +468,19 @@ fn glob(pattern: &str, text: &str) -> bool {
 }
 
 /// Reads one text file, keeping its encoding so it can be written back unchanged.
+const MAX_TEXT_BYTES: u64 = 16 * 1024 * 1024;
+
 pub fn load_pane(path: PathBuf, label: String) -> Result<Pane, String> {
+    // Check the size first, so a huge file is never read into memory (B22).
+    let size = std::fs::metadata(&path)
+        .map_err(|e| format!("Couldn't read {}: {e}", path.display()))?
+        .len();
+    if size > MAX_TEXT_BYTES {
+        return Err(format!(
+            "{} is larger than the 16 MB text-file limit.",
+            path.display()
+        ));
+    }
     let bytes =
         std::fs::read(&path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
     // A UTF-16 file is full of NULs; only look for binary data once a BOM has ruled that out.
@@ -476,12 +488,6 @@ pub fn load_pane(path: PathBuf, label: String) -> Result<Pane, String> {
     if !utf16_bom && bytes[..bytes.len().min(4096)].contains(&0) {
         return Err(format!(
             "{} looks like a binary file. Qiff compares text files.",
-            path.display()
-        ));
-    }
-    if bytes.len() > 16 * 1024 * 1024 {
-        return Err(format!(
-            "{} is larger than the 16 MB text-file limit.",
             path.display()
         ));
     }

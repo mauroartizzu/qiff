@@ -11,6 +11,7 @@ The release workflow publishes the section matching the pushed tag as the GitHub
 - "Ignore blank lines" no longer scrambles line numbers and highlights: every line keeps its row, and blank-only differences are just not counted. (B10)
 - Copying or deleting a block no longer rewrites line endings: CRLF, LF and CR files keep their bytes outside the edited lines, and an empty file can receive a lone newline. Line-ending and final-newline differences are now reported as changes, with an *Ignore line endings* toggle to hide them. (B02)
 - Files that are not UTF-8 are no longer corrupted: UTF-8 BOM, UTF-16 (LE/BE, with BOM) and Windows-1252/Latin-1 files are saved back in their own encoding, byte for byte. Files with undecodable bytes open read-only; text the encoding cannot hold is refused on save instead of replaced. (B03)
+- The 16 MB limit is checked before a file is read, and UTF-16 files are no longer rejected as binary. (B22)
 
 ### Changed
 - Internal: CI checks `cargo fmt` and `clippy -D warnings`; the UI code is split into real modules (`app/`, `ui/`); byte-exact test fixtures and property tests for the comparison engine. No behaviour change.
