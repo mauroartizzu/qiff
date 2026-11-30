@@ -214,6 +214,7 @@ impl QiffApp {
                     ui.horizontal(|ui| {
                         icons::add(ui, if workspace.kind() == InputKind::Files { Icon::Compare } else { Icon::Folder }, 15.0, if selected { ACCENT } else { muted() });
                         ui.add(egui::Label::new(RichText::new(&workspace.title).size(12.0).color(if selected { text() } else { muted() })).selectable(false).truncate());
+                        if workspace.unsaved() > 0 { ui.label(RichText::new("●").size(10.0).color(ink(AMBER))).on_hover_text("Unsaved changes"); }
                         let (x, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
                         x
                     }).inner
@@ -229,12 +230,14 @@ impl QiffApp {
                 if response.middle_clicked() { close = Some(index); }
             }
             if let Some(index) = select { self.active = index; }
-            if let Some(index) = close { self.close_workspace(index); }
+            if let Some(index) = close { self.close_workspace(index, false); }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let ctx = ui.ctx().clone();
                 if icons::button(ui, Icon::Plus, "New comparison - Ctrl+N").clicked() { self.nav = Nav::Workspaces; }
                 if icons::button(ui, Icon::Reload, "Reload from disk - F5").clicked() { self.action(Action::Reload, &ctx); }
                 if files {
+                    let can_undo = !self.workspace().undo.is_empty();
+                    if ui.add_enabled(can_undo, theme::button("Undo")).on_hover_text("Undo the last block copy or delete - Ctrl+Z").clicked() { self.action(Action::Undo, &ctx); }
                     if ui.add(theme::button("Save all")).on_hover_text("Save every modified pane - Ctrl+Shift+S saves as").clicked() { self.action(Action::SaveAll, &ctx); }
                     if ui.add(theme::primary("Save")).on_hover_text("Save focused pane - Ctrl+S").clicked() { self.action(Action::Save, &ctx); }
                 }
@@ -316,6 +319,7 @@ impl QiffApp {
         let mut new_scroll = None;
         let mut clicked = None;
         let mut take = None;
+        let mut save_pane = None;
         let mut chunk = None;
         let mut edited_any = false;
         for pane in 0..n {
@@ -327,13 +331,20 @@ impl QiffApp {
             let (label, path, modified, labels) = {
                 let View::Files { panes, .. } = &self.workspace().view else { return; };
                 let p = &panes[pane];
-                (p.label.clone(), p.path.as_ref().map(|p| p.display().to_string()), p.modified(), panes.iter().map(|p| p.label.clone()).collect::<Vec<_>>())
+                (p.label.clone(), p.path.as_ref().map(|p| p.display().to_string()), p.modified() && p.path.is_some(), panes.iter().map(|p| p.label.clone()).collect::<Vec<_>>())
             };
+            let on_disk = path.is_some();
             ui.scope_builder(egui::UiBuilder::new().max_rect(header.shrink2(Vec2::new(8.0, 3.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let name = ui.add(egui::Label::new(RichText::new(&label).size(12.0).strong().color(ink(pane_color(pane)))).sense(Sense::click()).truncate());
                 if name.on_hover_text(path.unwrap_or_else(|| label.clone())).clicked() { self.workspace_mut().focused_pane = pane; }
-                if modified { ui.label(RichText::new("modified").size(10.0).color(ink(AMBER))); }
+                // qiff never autosaves: say plainly whether this pane matches its file.
+                if modified {
+                    ui.label(RichText::new("● Unsaved").size(10.5).strong().color(ink(AMBER))).on_hover_text("Edited in qiff, not written to disk yet. qiff does not autosave.");
+                    if ui.add(theme::primary(RichText::new("Save").size(10.5))).on_hover_text("Write this pane to its file").clicked() { save_pane = Some(pane); }
+                } else if on_disk {
+                    ui.label(RichText::new("Saved").size(10.0).color(faint())).on_hover_text("Matches the file on disk");
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let has_change = self.workspace().selected_change.is_some();
                     ui.add_enabled_ui(has_change, |ui| {
@@ -384,6 +395,7 @@ impl QiffApp {
             Some(Chunk::Drop { change, pane }) => self.drop_block(change, pane),
             None => {}
         }
+        if let Some(pane) = save_pane { self.workspace_mut().focused_pane = pane; let ctx = ui.ctx().clone(); self.action(Action::Save, &ctx); }
         if let Some((source, destination)) = take { self.workspace_mut().focused_pane = destination; self.replace(source, destination); }
     }
 
@@ -704,7 +716,9 @@ impl QiffApp {
                     ui.painter().circle_filled(dot.center(), 3.5, if busy { AMBER } else { TEAL });
                     ui.label(RichText::new(if busy { "Comparing…" } else { "Ready" }).size(11.0).color(muted()));
                     ui.separator();
-                    ui.label(RichText::new("Local workspace").size(11.0).color(muted()));
+                    let unsaved = self.workspace().unsaved();
+                    if unsaved > 0 { ui.label(RichText::new(format!("{unsaved} unsaved pane{} · no autosave, Ctrl+S saves", if unsaved == 1 { "" } else { "s" })).size(11.0).color(ink(AMBER))); }
+                    else { ui.label(RichText::new("All changes saved").size(11.0).color(muted())); }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.add(egui::Label::new(RichText::new("Keyboard shortcuts").size(11.0).color(muted())).sense(Sense::click())).clicked() { self.shortcuts = true; }
                         ui.label(RichText::new(concat!("qiff ", env!("CARGO_PKG_VERSION"))).size(11.0).color(muted()));
@@ -736,6 +750,30 @@ impl QiffApp {
             self.preferences = open;
             theme::configure(ctx, self.light);
         }
+        if let Some(pending) = self.pending {
+            let (what, verb) = match pending {
+                Pending::Close(id) => (self.workspaces.iter().find(|w| w.id == id).map_or(String::new(), |w| w.title.clone()), "closing"),
+                Pending::Reload(id) => (self.workspaces.iter().find(|w| w.id == id).map_or(String::new(), |w| w.title.clone()), "reloading"),
+                Pending::Quit => (format!("{} pane(s)", self.workspaces.iter().map(|w| w.unsaved()).sum::<usize>()), "quitting"),
+            };
+            let mut answer = None;
+            egui::Window::new("Unsaved changes").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).order(egui::Order::Foreground).show(ctx, |ui| {
+                ui.set_min_width(380.0);
+                ui.label(RichText::new(format!("{what} has changes that are not saved.")).size(13.0).color(text()));
+                ui.label(RichText::new(format!("Save them before {verb}?")).size(12.0).color(muted()));
+                ui.add_space(14.0);
+                ui.horizontal(|ui| {
+                    if ui.add(theme::primary("Save")).clicked() { answer = Some(Some(true)); }
+                    if ui.add(theme::button("Don't save")).clicked() { answer = Some(Some(false)); }
+                    if ui.add(theme::button("Cancel")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) { answer = Some(None); }
+                });
+            });
+            match answer {
+                Some(Some(save)) => self.resolve_pending(save, ctx),
+                Some(None) => self.pending = None,
+                None => {}
+            }
+        }
         if self.find_open {
             egui::Window::new("Find in this comparison").collapsible(false).resizable(false).default_width(420.0).anchor(egui::Align2::CENTER_TOP, Vec2::new(0.0, 115.0)).show(ctx, |ui| {
                 ui.horizontal(|ui| {
@@ -754,7 +792,7 @@ impl QiffApp {
             let mut open = true;
             egui::Window::new("Keyboard shortcuts").collapsible(false).resizable(false).open(&mut open).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
                 ui.set_min_width(410.0);
-                for (key, description) in [("Alt + Up / Down", "Previous / next difference"), ("Alt + Left / Right", "Copy change to adjacent pane"), ("Alt + PgUp / PgDn", "Previous / next pane"), ("Ctrl + S", "Save focused pane"), ("Ctrl + Shift + S", "Save focused pane as"), ("Ctrl + N", "New comparison"), ("Ctrl + R or F5", "Reload from disk"), ("Ctrl + F", "Find text"), ("F9", "Show or hide overview map"), ("Ctrl + W", "Close workspace")] {
+                for (key, description) in [("Alt + Up / Down", "Previous / next difference"), ("Alt + Left / Right", "Copy change to adjacent pane"), ("Alt + PgUp / PgDn", "Previous / next pane"), ("Ctrl + S", "Save focused pane"), ("Ctrl + Shift + S", "Save focused pane as"), ("Ctrl + N", "New comparison"), ("Ctrl + R or F5", "Reload from disk"), ("Ctrl + F", "Find text"), ("F9", "Show or hide overview map"), ("Ctrl + W", "Close workspace"), ("Ctrl + Z", "Undo block copy / delete (typing: undo in the editor)")] {
                     ui.horizontal(|ui| { ui.label(RichText::new(key).monospace().color(ink(ACCENT))); ui.with_layout(Layout::right_to_left(Align::Center), |ui| { ui.label(description); }); });
                     ui.add_space(5.0);
                 }

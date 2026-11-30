@@ -39,6 +39,8 @@ pub struct Workspace {
     pub error: Option<String>,
     /// Folder view: relative paths of collapsed directories.
     pub collapsed: HashSet<String>,
+    /// Block copy / delete history: (pane, text before, description). Typing has the editor's own undo.
+    pub undo: Vec<(usize, String, String)>,
 }
 
 impl Workspace {
@@ -49,7 +51,7 @@ impl Workspace {
             path: None, label: label.into(), saved: text.clone(), text,
         }).collect();
         let comparison = compare(&panes.iter().map(|p| p.text.clone()).collect::<Vec<_>>(), false);
-        Self { id, title: "settings.rs · 4 versions".into(), view: View::Files { panes, comparison }, selected_change: Some(0), selected_entry: None, scroll_to_change: false, focused_pane: 1, show_map: true, generation: 0, busy: false, last_activity: 0.0, ignore_blank: false, changes_only: false, query: String::new(), error: None, collapsed: HashSet::new() }
+        Self { id, title: "settings.rs · 4 versions".into(), view: View::Files { panes, comparison }, selected_change: Some(0), selected_entry: None, scroll_to_change: false, focused_pane: 1, show_map: true, generation: 0, busy: false, last_activity: 0.0, ignore_blank: false, changes_only: false, query: String::new(), error: None, collapsed: HashSet::new(), undo: Vec::new() }
     }
 
     pub fn kind(&self) -> InputKind { match self.view { View::Files { .. } => InputKind::Files, View::Folders { .. } => InputKind::Folders } }
@@ -57,6 +59,9 @@ impl Workspace {
     pub fn paths(&self) -> Vec<PathBuf> { match &self.view { View::Files { panes, .. } => panes.iter().filter_map(|p| p.path.clone()).collect(), View::Folders { roots, .. } => roots.clone() } }
     pub fn change_count(&self) -> usize { match &self.view { View::Files { comparison, .. } => comparison.changes.len(), View::Folders { entries, .. } => entries.iter().filter(|e| !e.directory && e.states.iter().any(|s| *s != crate::diff::EntryState::Same)).count() } }
     pub fn same_count(&self) -> usize { match &self.view { View::Files { comparison, .. } => comparison.rows.iter().filter(|r| r.change.is_none()).count(), View::Folders { entries, .. } => entries.iter().filter(|e| !e.directory && e.states.iter().all(|s| *s == crate::diff::EntryState::Same)).count() } }
+
+    /// Panes with edits not yet written to their file (the example has no files, so it never counts).
+    pub fn unsaved(&self) -> usize { match &self.view { View::Files { panes, .. } => panes.iter().filter(|p| p.path.is_some() && p.modified()).count(), View::Folders { .. } => 0 } }
 
     pub fn schedule(&mut self, sender: &Sender<Job>) {
         self.generation += 1;
@@ -76,11 +81,11 @@ pub enum Computed { Files(FileComparison), Folders(Vec<Entry>) }
 
 pub fn from_paths(id: u64, paths: Vec<PathBuf>) -> Result<Workspace, String> {
     if !(2..=4).contains(&paths.len()) { return Err("Choose between two and four inputs.".into()); }
+    if let Some(missing) = paths.iter().find(|p| !p.exists()) { return Err(format!("{} doesn't exist.", missing.display())); }
     let directories = paths[0].is_dir();
     if paths.iter().any(|p| p.is_dir() != directories) { return Err("Compare files with files, or folders with folders.".into()); }
-    if paths.iter().any(|p| !p.exists()) { return Err("One of the selected paths doesn't exist.".into()); }
     if directories {
-        return Ok(Workspace { id, title: "Folder comparison".into(), view: View::Folders { roots: paths, entries: Vec::new() }, selected_change: None, selected_entry: None, scroll_to_change: false, focused_pane: 0, show_map: true, generation: 0, busy: true, last_activity: 0.0, ignore_blank: false, changes_only: false, query: String::new(), error: None, collapsed: HashSet::new() });
+        return Ok(Workspace { id, title: "Folder comparison".into(), view: View::Folders { roots: paths, entries: Vec::new() }, selected_change: None, selected_entry: None, scroll_to_change: false, focused_pane: 0, show_map: true, generation: 0, busy: true, last_activity: 0.0, ignore_blank: false, changes_only: false, query: String::new(), error: None, collapsed: HashSet::new(), undo: Vec::new() });
     }
     let mut panes = Vec::new();
     let title = paths[0].file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "File".into());
@@ -91,7 +96,7 @@ pub fn from_paths(id: u64, paths: Vec<PathBuf>) -> Result<Workspace, String> {
         let text = String::from_utf8_lossy(&bytes).into_owned();
         panes.push(Pane { path: Some(path), label, saved: text.clone(), text });
     }
-    Ok(Workspace { id, title: format!("{title} · {} versions", panes.len()), view: View::Files { panes, comparison: FileComparison::default() }, selected_change: Some(0), selected_entry: None, scroll_to_change: false, focused_pane: 0, show_map: true, generation: 0, busy: true, last_activity: 0.0, ignore_blank: false, changes_only: false, query: String::new(), error: None, collapsed: HashSet::new() })
+    Ok(Workspace { id, title: format!("{title} · {} versions", panes.len()), view: View::Files { panes, comparison: FileComparison::default() }, selected_change: Some(0), selected_entry: None, scroll_to_change: false, focused_pane: 0, show_map: true, generation: 0, busy: true, last_activity: 0.0, ignore_blank: false, changes_only: false, query: String::new(), error: None, collapsed: HashSet::new(), undo: Vec::new() })
 }
 
 /// Pane titles: each input's file or folder name, or the full paths when two names are the same.

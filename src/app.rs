@@ -5,7 +5,10 @@ use std::{path::PathBuf, sync::{mpsc::{self, Sender}}, time::Instant};
 #[derive(Clone, Copy, PartialEq)]
 enum Nav { Workspaces, Compare, Saved }
 #[derive(Clone, Copy, PartialEq)]
-enum Action { NewComparison, Save, SaveAll, Reload, Next, Previous, ToggleMap, SaveAs, NextPane, PrevPane, Close }
+enum Action { NewComparison, Save, SaveAll, Reload, Next, Previous, ToggleMap, SaveAs, NextPane, PrevPane, Close, Undo }
+/// Something that would throw away unsaved edits, waiting for the user's answer.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Pending { Close(u64), Reload(u64), Quit }
 #[derive(Clone)]
 struct Draft { kind: InputKind, paths: Vec<PathBuf> }
 #[derive(Clone)]
@@ -32,8 +35,9 @@ pub struct QiffApp {
     find_text: String,
     message: Option<(String, Instant)>,
     copied: Option<Instant>,
-    /// Workspace id whose close was refused once because of unsaved edits; closing it again discards them.
-    confirm_close: Option<u64>,
+    pending: Option<Pending>,
+    /// Set once the user chose to quit without saving, so the next close request goes through.
+    quit_confirmed: bool,
 }
 
 impl QiffApp {
@@ -58,7 +62,7 @@ impl QiffApp {
             draft: Draft { kind: InputKind::Files, paths: Vec::new() }, jobs: job_tx, results: result_rx,
              frames: 0, started: Instant::now(), captured: false, screenshot, preferences: false,
             shortcuts: false, light, wrap: false, find_open: false,
-            find_text: String::new(), message: None, copied: None, confirm_close: None,
+            find_text: String::new(), message: None, copied: None, pending: None, quit_confirmed: false,
         };
         if let Some(paths) = initial {
             match model::from_paths(1, paths) {
@@ -142,6 +146,7 @@ impl QiffApp {
                 self.handle_save_result(result);
             }
             Action::Reload => {
+                if self.workspace().unsaved() > 0 { self.pending = Some(Pending::Reload(self.workspace().id)); return; }
                 let paths = self.workspace().paths();
                 if paths.len() == self.workspace().pane_count() {
                     match model::from_paths(self.workspace().id, paths) {
@@ -162,20 +167,15 @@ impl QiffApp {
             }
             Action::NextPane => { let n = self.workspace().pane_count(); let current = self.workspace().focused_pane; self.workspace_mut().focused_pane = (current + 1) % n; }
             Action::PrevPane => { let n = self.workspace().pane_count(); let current = self.workspace().focused_pane; self.workspace_mut().focused_pane = (current + n - 1) % n; }
-            Action::Close => { let _ = ctx; self.close_workspace(self.active); }
+            Action::Close => { let _ = ctx; self.close_workspace(self.active, false); }
+            Action::Undo => self.undo(),
         }
     }
 
-    /// Close a tab. Unsaved edits need a second close; closing the last tab opens the start screen.
-    fn close_workspace(&mut self, index: usize) {
+    /// Close a tab; with unsaved edits (and no `force`) ask first. Closing the last tab opens the start screen.
+    fn close_workspace(&mut self, index: usize, force: bool) {
         let Some(workspace) = self.workspaces.get(index) else { return; };
-        let unsaved = matches!(&workspace.view, View::Files { panes, .. } if panes.iter().any(|p| p.modified() && p.path.is_some()));
-        if unsaved && self.confirm_close != Some(workspace.id) {
-            self.confirm_close = Some(workspace.id);
-            self.toast(format!("{} has unsaved changes. Save, or close it again to discard them.", workspace.title));
-            return;
-        }
-        self.confirm_close = None;
+        if !force && workspace.unsaved() > 0 { self.pending = Some(Pending::Close(workspace.id)); return; }
         self.workspaces.remove(index);
         if self.workspaces.is_empty() {
             self.workspaces.push(Workspace::demo(self.next_id));
@@ -186,7 +186,53 @@ impl QiffApp {
     }
 
     fn handle_save_result(&mut self, result: Result<(), String>) {
-        match result { Ok(()) => { self.toast("Saved"); self.schedule(); }, Err(e) => self.toast(e) }
+        match result {
+            Ok(()) => {
+                self.toast("Saved");
+                self.schedule();
+                // A saved file may sit inside an open folder comparison: rescan those.
+                for workspace in self.workspaces.iter_mut().filter(|w| w.kind() == InputKind::Folders) { workspace.schedule(&self.jobs); }
+            }
+            Err(e) => self.toast(e),
+        }
+    }
+
+    /// Save every modified pane of one workspace.
+    fn save_workspace(&mut self, id: u64) -> Result<(), String> {
+        let Some(workspace) = self.workspaces.iter_mut().find(|w| w.id == id) else { return Ok(()); };
+        match &mut workspace.view { View::Files { panes, .. } => panes.iter_mut().filter(|p| p.modified()).try_for_each(model::save_pane), _ => Ok(()) }
+    }
+
+    /// The user answered the unsaved-changes dialog: `save` first, or discard.
+    fn resolve_pending(&mut self, save: bool, ctx: &egui::Context) {
+        let Some(pending) = self.pending.take() else { return; };
+        if save {
+            let ids: Vec<u64> = match pending { Pending::Close(id) | Pending::Reload(id) => vec![id], Pending::Quit => self.workspaces.iter().map(|w| w.id).collect() };
+            if let Err(e) = ids.into_iter().try_for_each(|id| self.save_workspace(id)) { self.toast(e); return; }
+        }
+        match pending {
+            Pending::Close(id) => if let Some(index) = self.workspaces.iter().position(|w| w.id == id) { self.close_workspace(index, true); },
+            Pending::Reload(id) => if let Some(index) = self.workspaces.iter().position(|w| w.id == id) {
+                if let View::Files { panes, .. } = &mut self.workspaces[index].view { for pane in panes.iter_mut() { pane.text = pane.saved.clone(); } }
+                self.active = index;
+                self.action(Action::Reload, ctx);
+            },
+            Pending::Quit => { self.quit_confirmed = true; ctx.send_viewport_cmd(egui::ViewportCommand::Close); }
+        }
+    }
+
+    fn push_undo(workspace: &mut Workspace, pane: usize, before: String, description: String) {
+        workspace.undo.push((pane, before, description));
+        if workspace.undo.len() > 200 { workspace.undo.remove(0); } // ponytail: bounded history, full texts per step
+    }
+
+    fn undo(&mut self) {
+        let workspace = self.workspace_mut();
+        let Some((pane, before, description)) = workspace.undo.pop() else { self.toast("Nothing to undo"); return; };
+        if let View::Files { panes, .. } = &mut workspace.view { if let Some(p) = panes.get_mut(pane) { p.text = before; } }
+        workspace.focused_pane = pane;
+        self.toast(format!("Undone: {description}"));
+        self.schedule();
     }
 
     fn navigate(&mut self, direction: i32) {
@@ -219,14 +265,16 @@ impl QiffApp {
     }
 
     fn replace(&mut self, source: usize, destination: usize) {
-        let (text, title) = {
+        let title = {
             let workspace = self.workspace_mut();
             let Some(change) = workspace.selected_change else { return; };
             let View::Files { panes, comparison } = &mut workspace.view else { return; };
-            panes[destination].text = comparison.replace_block(&panes[destination].text, destination, change, source);
-            (panes[destination].text.clone(), format!("Replaced change {} in {} with {}", change + 1, panes[destination].label, panes[source].label))
+            let before = std::mem::replace(&mut panes[destination].text, String::new());
+            panes[destination].text = comparison.replace_block(&before, destination, change, source);
+            let title = format!("Replaced change {} in {} with {}", change + 1, panes[destination].label, panes[source].label);
+            if panes[destination].text != before { Self::push_undo(workspace, destination, before, title.clone()); }
+            title
         };
-        let _ = text;
         self.toast(title);
         self.schedule();
     }
@@ -235,11 +283,14 @@ impl QiffApp {
         let label = {
             let workspace = self.workspace_mut();
             let View::Files { panes, comparison } = &mut workspace.view else { return; };
-            panes[pane].text = comparison.delete_block(&panes[pane].text, pane, change);
+            let before = std::mem::replace(&mut panes[pane].text, String::new());
+            panes[pane].text = comparison.delete_block(&before, pane, change);
+            let label = format!("Deleted change {} from {}", change + 1, panes[pane].label);
+            if panes[pane].text != before { Self::push_undo(workspace, pane, before, label.clone()); }
             workspace.focused_pane = pane;
-            panes[pane].label.clone()
+            label
         };
-        self.toast(format!("Deleted change {} from {}", change + 1, label));
+        self.toast(label);
         self.schedule();
     }
 
@@ -269,6 +320,8 @@ impl QiffApp {
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowLeft)) { let focus = self.workspace().focused_pane; if focus > 0 { self.replace(focus, focus - 1); } }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowRight)) { let focus = self.workspace().focused_pane; if focus + 1 < self.workspace().pane_count() { self.replace(focus, focus + 1); } }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::W)) { self.action(Action::Close, ctx); }
+        // While typing, Ctrl+Z belongs to the editor (undoes typing); otherwise it undoes block copies / deletes.
+        if !ctx.wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::Z)) { self.action(Action::Undo, ctx); }
     }
 }
 
@@ -278,6 +331,11 @@ impl eframe::App for QiffApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.frames += 1;
         self.receive_results();
+        // Window close with unsaved edits: cancel it and ask.
+        if ctx.input(|i| i.viewport().close_requested()) && !self.quit_confirmed && self.workspaces.iter().any(|w| w.unsaved() > 0) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.pending = Some(Pending::Quit);
+        }
         // Re-diff shortly after typing stops in an edited pane.
         let (activity, now) = (self.workspace().last_activity, ctx.input(|i| i.time));
         if activity > 0.0 {
@@ -338,15 +396,33 @@ mod ui_tests {
         app.workspaces.push(Workspace::demo(7));
         app.workspaces.push(Workspace::demo(8));
         app.active = 2;
-        app.close_workspace(0);
+        app.close_workspace(0, false);
         assert_eq!((app.workspaces.len(), app.active, app.workspace().id), (2, 1, 8), "closing a tab before the active one keeps it active");
         if let View::Files { panes, .. } = &mut app.workspaces[1].view { panes[0].path = Some(PathBuf::from("x.txt")); panes[0].text.push('!'); }
-        app.close_workspace(1);
-        assert_eq!(app.workspaces.len(), 2, "unsaved edits block the first close");
-        app.close_workspace(1);
-        app.close_workspace(0);
+        app.close_workspace(1, false);
+        assert_eq!(app.workspaces.len(), 2, "unsaved edits block the close");
+        assert_eq!(app.pending, Some(Pending::Close(8)), "and ask what to do");
+        app.resolve_pending(false, &ctx); // discard
+        app.close_workspace(0, false);
         assert_eq!(app.workspaces.len(), 1, "closing the last tab leaves a fresh start screen");
         assert!(app.nav == Nav::Workspaces);
+    }
+
+    #[test]
+    fn block_actions_can_be_undone() {
+        let ctx = egui::Context::default();
+        let mut app = QiffApp::new(&ctx, None, false);
+        let original: Vec<String> = (0..4).map(|p| pane_text(&app, p)).collect();
+        app.workspace_mut().selected_change = Some(0);
+        app.replace(1, 0);
+        app.drop_block(0, 3);
+        assert_ne!(pane_text(&app, 0), original[0]);
+        assert_ne!(pane_text(&app, 3), original[3]);
+        app.undo();
+        assert_eq!(pane_text(&app, 3), original[3], "undo restores the deleted block");
+        app.undo();
+        assert_eq!(pane_text(&app, 0), original[0], "then the copied one");
+        assert!(app.workspace().undo.is_empty());
     }
 
     /// Frame-time probe: `cargo test --release frame_time -- --ignored --nocapture`.

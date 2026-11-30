@@ -57,6 +57,14 @@ fn main() -> eframe::Result<()> {
         std::process::exit(2);
     }
 
+    // Bad paths fail here, in the terminal, instead of opening the example comparison.
+    if !paths.is_empty() {
+        if let Err(error) = qiff::model::from_paths(0, paths.clone()) {
+            eprintln!("qiff: {error}");
+            std::process::exit(2);
+        }
+    }
+
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("qiff — see every side")
         .with_inner_size([1500.0, 960.0])

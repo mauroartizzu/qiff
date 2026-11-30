@@ -6,6 +6,14 @@ The release workflow publishes the section matching the pushed tag as the GitHub
 
 ## [Unreleased]
 
+### Added
+- Undo for block copies and deletes (arrow / ✕ buttons, Take…, Alt+Left / Right): *Undo* button or Ctrl+Z.
+- Asks to save, discard or cancel before closing a tab, reloading, or quitting with unsaved edits.
+- Clear save state: panes show *● Unsaved* with their own Save button, or *Saved*; tabs with unsaved edits get a dot; the status bar counts unsaved panes. qiff never autosaves.
+
+### Fixed
+- A path that doesn't exist on the command line now exits with an error naming it, instead of opening the example comparison.
+
 ## [0.2.2] - 2026-11-30
 
 ### Changed
