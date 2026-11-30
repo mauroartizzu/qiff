@@ -788,6 +788,11 @@ impl QiffApp {
                     if self.workspace().kind() == InputKind::Folders { self.find_text = self.workspace().query.clone(); }
                     let hint = if self.workspace().kind() == InputKind::Folders { "Find files… e.g. *.rs, src/*test*" } else { "Find text…" };
                     let response = ui.add(egui::TextEdit::singleline(&mut self.find_text).hint_text(hint).desired_width(270.0));
+                    if response.changed() && self.find_text.trim().eq_ignore_ascii_case("qiff") {
+                        self.find_text.clear();
+                        let on = theme::toggle_d1ff();
+                        self.toast(if on { "d1ff mode: 00d1ff · d1ff00 · 1ff00d · ff00d1" } else { "Back to the feathers" });
+                    }
                     if response.changed() && self.workspace().kind() == InputKind::Folders { self.workspace_mut().query = self.find_text.clone(); }
                     response.request_focus();
                     if ui.button("Close").clicked() { self.find_open = false; self.find_text.clear(); self.workspace_mut().query.clear(); }

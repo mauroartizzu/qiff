@@ -86,7 +86,19 @@ pub const FEATHERS: [Color32; 4] = [
     Color32::from_rgb(0xff, 0x6b, 0x35), // orange
     Color32::from_rgb(0xff, 0xc4, 0x3d), // yellow
 ];
-pub fn pane_color(index: usize) -> Color32 { FEATHERS[index.min(3)] }
+/// Easter egg: rotations of 0x00d1ff spell "d1ff". Typing "qiff" in Find toggles it.
+const D1FF: [Color32; 4] = [
+    Color32::from_rgb(0x00, 0xd1, 0xff),
+    Color32::from_rgb(0xd1, 0xff, 0x00),
+    Color32::from_rgb(0x1f, 0xf0, 0x0d),
+    Color32::from_rgb(0xff, 0x00, 0xd1),
+];
+static D1FF_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Flip the easter-egg palette; returns whether it is now on.
+pub fn toggle_d1ff() -> bool { !D1FF_MODE.fetch_xor(true, std::sync::atomic::Ordering::Relaxed) }
+pub fn pane_color(index: usize) -> Color32 {
+    if D1FF_MODE.load(std::sync::atomic::Ordering::Relaxed) { D1FF[index.min(3)] } else { FEATHERS[index.min(3)] }
+}
 pub fn pane_letter(index: usize) -> char { (b'A' + index.min(3) as u8) as char }
 
 /// Every button shares one shape: bordered, RADIUS corners, BUTTON_H tall.
@@ -120,4 +132,16 @@ pub fn pill(ui: &mut egui::Ui, label: &str, tint: Color32) {
     egui::Frame::new().fill(tint.gamma_multiply(0.15)).corner_radius(9.0).inner_margin(egui::Margin::symmetric(8, 3)).show(ui, |ui| {
         ui.label(egui::RichText::new(label).size(10.0).color(ink(tint)));
     });
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn d1ff_palette_toggles() {
+        let feather = super::pane_color(0);
+        assert!(super::toggle_d1ff());
+        assert_eq!(super::pane_color(0), super::D1FF[0]);
+        assert!(!super::toggle_d1ff());
+        assert_eq!(super::pane_color(0), feather);
+    }
 }
