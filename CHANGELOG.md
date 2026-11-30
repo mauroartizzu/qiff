@@ -6,6 +6,9 @@ The release workflow publishes the section matching the pushed tag as the GitHub
 
 ## [Unreleased]
 
+### Fixed
+- Pair comparison now always equals a plain two-file diff: the extra alignment pass over the other panes could change how the compared pair lined up, and copying hunks then never finished.
+
 ### Added
 - Comparison modes: Reference A-D, Pair (any two panes, including B and C), Chain and Groups, from the new Compare menu or Alt+Shift+1-4, 0, G. Esc leaves a pair. Pair mode has Focus and Context layouts. Switching modes never edits a file.
 - Ctrl+click two pane headers to compare just those two; drag a header to reorder the panes; Swap panes in the Compare menu.
@@ -14,6 +17,8 @@ The release workflow publishes the section matching the pushed tag as the GitHub
 - Ignore menu: line endings, blank lines, case, trailing / amount of / all whitespace, and regular-expression filters. Active filters are shown in the status bar, and a comparison with nothing left to show reads "Equal (filters active)".
 
 ### Changed
+- New text editor for the panes, replacing the egui text box: only the visible lines are laid out, so typing stays smooth on large files (one keystroke in a 20,000-line pane costs under 1 ms instead of about 19 ms, and the cost no longer grows with file size). Mouse selection with drag, double-click word and triple-click line, word and line movement, Home toggling between first character and line start, Page Up/Down, select all, clipboard, input-method (IME) composition, tabs shown at 4 columns, scroll-to-caret, and caret blink. Lines are cut off for drawing past 10,000 columns.
+- Pasted text takes the file's line ending; Enter inserts it.
 - Panes are aligned with each other, not only against pane A: identical lines added in several panes share a row, and hunks come from the active mode, so copying between any two panes touches only their own hunk. Added the `regex` dependency.
 
 ## [0.3.0] - 2026-11-30

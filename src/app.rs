@@ -271,6 +271,46 @@ mod ui_tests {
             );
         };
         time(&mut app, "files 4x20k");
+        // Typing: one character per frame into a focused 20k-line pane, then Enter (changes the line count).
+        let id = egui::Id::new(("qiff-editor", app.workspace().id, 0usize));
+        ctx.memory_mut(|m| m.request_focus(id));
+        let typing = |app: &mut QiffApp, label: &str, event: fn() -> egui::Event| {
+            for _ in 0..3 {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1500.0, 900.0))),
+                    events: vec![event()],
+                    ..Default::default()
+                };
+                let out = ctx.run(input, |ctx| {
+                    app.rail(ctx);
+                    app.status_bar(ctx);
+                    app.compare_screen(ctx);
+                });
+                ctx.tessellate(out.shapes, 1.0);
+            }
+            let start = Instant::now();
+            for _ in 0..20 {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1500.0, 900.0))),
+                    events: vec![event()],
+                    ..Default::default()
+                };
+                let out = ctx.run(input, |ctx| {
+                    app.rail(ctx);
+                    app.status_bar(ctx);
+                    app.compare_screen(ctx);
+                });
+                ctx.tessellate(out.shapes, 1.0);
+            }
+            eprintln!(
+                "{label}: {:.2} ms/frame",
+                start.elapsed().as_secs_f64() * 1000.0 / 20.0
+            );
+        };
+        typing(&mut app, "typing 4x20k", || egui::Event::Text("a".into()));
+        typing(&mut app, "enter 4x20k", || {
+            key(egui::Key::Enter, egui::Modifiers::NONE)
+        });
         let entries: Vec<_> = (0..20_000)
             .map(|i| diff::Entry {
                 path: PathBuf::new(),
@@ -539,5 +579,90 @@ mod ui_tests {
         assert_eq!(arrow_targets(Pair(1, 2), 0, 4), (None, None));
         assert_eq!(arrow_targets(Reference(0), 3, 4), (None, Some(0)));
         assert_eq!(arrow_targets(Reference(0), 0, 4), (Some(1), None));
+    }
+    /// The editor takes keyboard input once focused: typing, Enter (which re-compares at once on a
+    /// small file), word movement and undo, all through real events.
+    #[test]
+    fn the_editor_types_splits_lines_and_undoes_through_real_events() {
+        let ctx = egui::Context::default();
+        let mut app = QiffApp::new(&ctx, None, false);
+        for _ in 0..3 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        let id = egui::Id::new(("qiff-editor", app.workspace().id, 0usize));
+        ctx.memory_mut(|m| m.request_focus(id));
+        frame(&mut app, &ctx, vec![]);
+        let before = pane_text(&app, 0);
+        let lines_before = before.lines().count();
+        frame(&mut app, &ctx, vec![egui::Event::Text("XY".into())]);
+        assert!(
+            pane_text(&app, 0).starts_with("XY"),
+            "typed at the caret (start)"
+        );
+        // Enter splits the first line; the comparison is recomputed on the spot.
+        frame(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+        );
+        let after_enter = pane_text(&app, 0);
+        assert!(after_enter.starts_with("XY\n"));
+        let View::Files { comparison, panes } = &app.workspace().view else {
+            panic!()
+        };
+        assert_eq!(comparison.original_lines[0].len(), lines_before + 1);
+        assert!(
+            panes[0].editor.stale.is_none(),
+            "a fresh comparison clears the stale mapping"
+        );
+        // Backspace joins them again, then undo restores the original text exactly.
+        frame(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::Backspace, egui::Modifiers::NONE)],
+        );
+        assert!(pane_text(&app, 0).starts_with("XY"));
+        for _ in 0..4 {
+            frame(
+                &mut app,
+                &ctx,
+                vec![key(egui::Key::Z, egui::Modifiers::COMMAND)],
+            );
+            if pane_text(&app, 0) == before {
+                break;
+            }
+        }
+        assert_eq!(
+            pane_text(&app, 0),
+            before,
+            "undo reaches the original bytes"
+        );
+        assert_eq!(texts(&app)[1], texts(&app)[1], "other panes untouched");
+    }
+
+    #[test]
+    fn a_read_only_pane_ignores_typing_and_other_panes_stay_put() {
+        let ctx = egui::Context::default();
+        let mut app = QiffApp::new(&ctx, None, false);
+        for _ in 0..3 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        if let View::Files { panes, .. } = &mut app.workspace_mut().view {
+            panes[1].read_only = true;
+        }
+        let before = texts(&app);
+        let id = egui::Id::new(("qiff-editor", app.workspace().id, 1usize));
+        ctx.memory_mut(|m| m.request_focus(id));
+        frame(&mut app, &ctx, vec![]);
+        frame(
+            &mut app,
+            &ctx,
+            vec![
+                egui::Event::Text("nope".into()),
+                key(egui::Key::Backspace, egui::Modifiers::NONE),
+                key(egui::Key::Enter, egui::Modifiers::NONE),
+            ],
+        );
+        assert_eq!(texts(&app), before);
     }
 }

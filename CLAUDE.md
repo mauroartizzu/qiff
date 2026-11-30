@@ -8,6 +8,7 @@ Rust + egui (eframe 0.32, glow) desktop tool comparing 2–4 files or folders si
 - Screenshot without interaction: `./target/release/qiff --screenshot out.png <paths...>`.
 
 ## Layout
+- `src/editor.rs` – text editing core (cursor, selection, incremental line index, movement and editing rules, stale-row mapping); no drawing. `ui/pane.rs` draws it.
 - `src/align.rs` – N-way line alignment (anchors, similarity DP, cancel/deadline), no GUI dependency.
 - `src/diff.rs` – engine (rows, hunks and cell colours come from `CompareMode`; `compare_with(texts, &Options)`): `compare` (N-way line alignment vs pane A, word spans), block replace/delete, `compare_directories` (entries returned in tree order, folders first; folders with differing descendants marked `Modified`).
 - `src/model.rs` – `Workspace`/`View`, background `Job`s, `from_paths`, `visible_entries` (fold/filter/search for folder view), `matches_query` (wildcards).

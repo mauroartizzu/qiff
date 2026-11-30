@@ -204,9 +204,16 @@ impl QiffApp {
                 match result.result {
                     Ok(Computed::Files(comparison)) => {
                         if let View::Files {
-                            comparison: old, ..
+                            comparison: old,
+                            panes,
                         } = &mut workspace.view
                         {
+                            // Rows now match the text again, unless typing has moved on since.
+                            for (pane, lines) in panes.iter_mut().zip(&comparison.original_lines) {
+                                if pane.editor.matches_line_count(lines.len()) {
+                                    pane.editor.stale = None;
+                                }
+                            }
                             if workspace
                                 .selected_change
                                 .is_some_and(|c| c >= comparison.changes.len())

@@ -1,7 +1,8 @@
 use crate::app::*;
-use eframe::egui::{self, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
+use eframe::egui::{self, text::CCursor, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 use qiff::{
     diff::CellState,
+    editor::{Display, Editor, Input},
     icons::{self, Icon},
     model::View,
     theme::*,
@@ -55,18 +56,149 @@ impl LineMap {
     }
 }
 
-/// Width of `text` in the editor font. Plain ASCII is one column per character; anything with tabs
-/// or wider glyphs is measured by `measure` (the real layout).
-pub(crate) fn text_width(measure: &dyn Fn(&str) -> f32, text: &str, char_w: f32) -> f32 {
-    if text.bytes().all(|b| b.is_ascii() && b != b'\t') {
-        text.len() as f32 * char_w
-    } else {
-        measure(text)
+/// Lines longer than this many columns are drawn cut off (the rest is still in the buffer).
+// ponytail: a line of millions of characters would otherwise be laid out in full every frame; scrolling sideways past this column shows nothing.
+const MAX_COLS: usize = 10_000;
+
+/// How one text line is drawn.
+struct LineStyle<'a> {
+    font: &'a FontId,
+    tab_w: usize,
+    line_h: f32,
+    char_w: f32,
+    /// Screen x where the text starts.
+    left: f32,
+    selection: Color32,
+}
+
+/// The display row of a buffer line, or the row after the last one for the empty line at the end.
+fn row_of_line(map: &LineMap, editor: &Editor, line: usize) -> usize {
+    let line = editor.comparison_line(line);
+    match map.info.get(line) {
+        Some((Some(row), _)) => *row,
+        _ => match map.info.last() {
+            Some((Some(row), fill)) => row + 1 + fill,
+            _ => map.lead,
+        },
     }
 }
 
-/// Editor galley cache per pane: (text it was laid out from, style key, galley).
-type GalleyCache = std::sync::Arc<(String, u64, std::sync::Arc<egui::Galley>)>;
+/// Draws one line of the buffer: text with word highlights, then the part of the selection that falls on it.
+#[allow(clippy::too_many_arguments)]
+fn paint_line(
+    painter: &egui::Painter,
+    st: &LineStyle,
+    editor: &Editor,
+    text_buf: &str,
+    line: usize,
+    top: f32,
+    cell: &qiff::diff::Cell,
+    tint: Color32,
+) {
+    let body = editor.body(text_buf, line);
+    let display = Display::new(body, st.tab_w);
+    let cut = display.byte_at_column(MAX_COLS);
+    let shown = &display.text[..cut];
+    // Highlights belong to the text the comparison saw; if the line was edited since, show none.
+    let spans: Vec<(usize, usize)> = if !cell.spans.is_empty() && cell.text.as_deref() == Some(body)
+    {
+        display
+            .spans(body, &cell.spans)
+            .into_iter()
+            .filter(|(_, b)| *b <= cut)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let galley = painter.layout_job(line_job(
+        shown,
+        &spans,
+        tint,
+        st.font,
+        None,
+        egui::Align::TOP,
+    ));
+    let (a, b) = editor.selection();
+    let range = editor.index.range(line, text_buf.len());
+    if a != b && a < range.end && b > range.start {
+        let x_of = |offset: usize| {
+            let rel = offset.saturating_sub(range.start).min(body.len());
+            let column = display.column(body[..rel].chars().count()).min(MAX_COLS);
+            galley.pos_from_cursor(CCursor::new(column)).min.x
+        };
+        let from = x_of(a);
+        // A selection that runs past the end of the line shows the line break as a little extra.
+        let to = if b > range.start + body.len() {
+            galley.size().x + st.char_w * 0.6
+        } else {
+            x_of(b)
+        };
+        painter.rect_filled(
+            Rect::from_min_max(
+                Pos2::new(st.left + from, top),
+                Pos2::new(st.left + to.max(from), top + st.line_h),
+            ),
+            0.0,
+            st.selection,
+        );
+    }
+    let y = top + (st.line_h - galley.size().y) / 2.0;
+    painter.galley(Pos2::new(st.left, y), galley, text());
+}
+
+/// Draws the caret (and any text an input method is composing) on `line`. Returns the caret rectangle.
+#[allow(clippy::too_many_arguments)]
+fn paint_caret(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    st: &LineStyle,
+    editor: &Editor,
+    text_buf: &str,
+    line: usize,
+    top: f32,
+    visible: bool,
+) -> Rect {
+    let body = editor.body(text_buf, line);
+    let display = Display::new(body, st.tab_w);
+    let shown = &display.text[..display.byte_at_column(MAX_COLS)];
+    let galley = painter.layout_no_wrap(shown.to_owned(), st.font.clone(), Color32::WHITE);
+    let start = editor.index.start(line);
+    let rel = editor.cursor.saturating_sub(start).min(body.len());
+    let column = display.column(body[..rel].chars().count()).min(MAX_COLS);
+    let x = st.left + galley.pos_from_cursor(CCursor::new(column)).min.x;
+    let rect = Rect::from_min_size(
+        Pos2::new(x - 1.0, top + 1.0),
+        Vec2::new(2.0, st.line_h - 2.0),
+    );
+    if visible {
+        painter.rect_filled(rect, 0.5, text());
+    }
+    if !editor.preedit.is_empty() {
+        let mut job = egui::text::LayoutJob::default();
+        job.append(
+            &editor.preedit,
+            0.0,
+            egui::TextFormat {
+                font_id: st.font.clone(),
+                color: text(),
+                background: raised(),
+                underline: Stroke::new(1.0_f32, text()),
+                ..Default::default()
+            },
+        );
+        let preedit = painter.layout_job(job);
+        let y = top + (st.line_h - preedit.size().y) / 2.0;
+        painter.galley(Pos2::new(x, y), preedit, text());
+    }
+    // Tell the system where the caret is so an input method can place its candidate window.
+    ui.ctx().output_mut(|o| {
+        o.ime = Some(egui::output::IMEOutput {
+            rect: ui.clip_rect(),
+            cursor_rect: rect,
+        })
+    });
+    rect
+}
 
 #[derive(Default)]
 pub(crate) struct PaneOut {
@@ -75,6 +207,8 @@ pub(crate) struct PaneOut {
     pub(crate) focused: bool,
     pub(crate) edited: bool,
     pub(crate) chunk: Option<Chunk>,
+    /// The edit added or removed lines, so the comparison needs recomputing now.
+    pub(crate) structural: bool,
 }
 
 pub(crate) fn state_tint(state: CellState) -> Color32 {
@@ -277,7 +411,8 @@ pub(crate) fn chunk_actions(
 }
 
 impl QiffApp {
-    /// One pane: diff-colored row grid underneath, live editor on top (read-only view when wrapping), chunk actions above both.
+    /// One pane: the diff-coloured row grid with the pane's live text drawn on it, chunk actions on top.
+    /// Only the visible rows are drawn; typing, selection and the caret go through `qiff::editor`.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn pane_body(
         &mut self,
@@ -296,45 +431,222 @@ impl QiffApp {
             String::new()
         };
         let wrap = self.wrap;
+        let now = ui.input(|i| i.time);
         let workspace = &mut self.workspaces[self.active];
-        let (ws_id, selected, generation, busy) = (
-            workspace.id,
-            workspace.selected_change,
-            workspace.generation,
-            workspace.busy,
-        );
+        let (ws_id, selected) = (workspace.id, workspace.selected_change);
         let View::Files { panes, comparison } = &mut workspace.view else {
             return PaneOut::default();
         };
         let comparison: &qiff::diff::FileComparison = comparison;
         let revision = comparison.revision;
-        let read_only = panes[pane].read_only;
         let labels: Vec<String> = panes.iter().map(|p| p.label.clone()).collect();
-        let buffer = &mut panes[pane].text;
+        let p = &mut panes[pane];
+        let read_only = p.read_only;
+        p.editor.sync(&p.text, p.rev);
         let rows = &comparison.rows;
         let width = ui.available_width();
-        // Text width comes from last frame's cached galley; scanning the buffer every frame is O(file size).
-        let cache_id = egui::Id::new(("qiff-galley", ws_id, pane));
-        let text_w = ui
-            .data(|d| d.get_temp::<GalleyCache>(cache_id))
-            .map(|c| c.2.size().x)
-            .unwrap_or_else(|| buffer.lines().map(str::len).max().unwrap_or(0) as f32 * char_w);
+        let view_h = ui.available_height();
+        let editor_id = egui::Id::new(("qiff-editor", ws_id, pane));
+        let focused = !wrap && ui.memory(|m| m.has_focus(editor_id));
+        let mut out = PaneOut::default();
+
+        // Keyboard, clipboard and input-method events go to the focused editor first, so this
+        // frame already draws the result.
+        let mut reveal = false;
+        if focused {
+            ui.memory_mut(|m| {
+                m.set_focus_lock_filter(
+                    editor_id,
+                    egui::EventFilter {
+                        tab: true,
+                        horizontal_arrows: true,
+                        vertical_arrows: true,
+                        escape: false,
+                    },
+                )
+            });
+            let events = ui.input(|i| i.events.clone());
+            let page = ((view_h / line_h) as usize).saturating_sub(1).max(1);
+            let (effect, clipboard) = p.editor.handle_events(
+                &mut p.text,
+                &Input {
+                    read_only,
+                    page,
+                    now,
+                    events: &events,
+                },
+            );
+            if let Some(copied) = clipboard {
+                ui.ctx().copy_text(copied);
+            }
+            if effect.changed {
+                p.touch();
+                p.editor.acknowledge(p.rev, &p.text);
+                out.edited = true;
+                out.structural = effect.structural;
+            }
+            reveal = effect.moved;
+        }
+        let (text_buf, editor) = (&p.text, &mut p.editor);
+        let tab_w = editor.tab_width;
+        let text_w = (editor.index.max_len + 8) as f32 * char_w;
         let content_w = if wrap {
             width
         } else {
             (gutter + 24.0 + text_w).max(width)
         };
         let font = FontId::monospace(12.5);
-        let mut out = PaneOut::default();
+        // Where each buffer line sits among the filler rows; needed to find the caret's row.
+        let map = if focused {
+            let map_id = egui::Id::new(("qiff-linemap", ws_id, pane));
+            Some(
+                match ui
+                    .data(|d| d.get_temp::<std::sync::Arc<LineMap>>(map_id))
+                    .filter(|m| m.revision == revision)
+                {
+                    Some(map) => map,
+                    None => {
+                        let map = std::sync::Arc::new(LineMap::build(rows, pane, revision));
+                        ui.data_mut(|d| d.insert_temp(map_id, map.clone()));
+                        map
+                    }
+                },
+            )
+        } else {
+            None
+        };
+        let mut target_offset = None;
+        if let (true, Some(map)) = (reveal, &map) {
+            // Keep the caret on screen after it moved.
+            let top = row_of_line(map, editor, editor.line()) as f32 * line_h;
+            if top < scroll_y {
+                target_offset = Some(top);
+            } else if top + line_h > scroll_y + view_h {
+                target_offset = Some(top + line_h - view_h);
+            }
+        }
+        let caret_blink_on = {
+            let phase = (now - editor.last_input).rem_euclid(1.06);
+            if focused {
+                let next = if phase < 0.53 {
+                    0.53 - phase
+                } else {
+                    1.06 - phase
+                };
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs_f64(next + 0.01));
+            }
+            phase < 0.53
+        };
+        let mut scroll_by = 0.0_f32;
         let scroll = egui::ScrollArea::both()
             .id_salt(("qiff-pane", ws_id, pane))
             .auto_shrink([false, false])
             .animated(false)
+            // Dragging inside the text selects it; only the wheel and the bars scroll.
+            .scroll_source(
+                egui::scroll_area::ScrollSource::SCROLL_BAR
+                    | egui::scroll_area::ScrollSource::MOUSE_WHEEL,
+            )
             .vertical_scroll_offset(scroll_y)
             .show_viewport(ui, |ui, view| {
-                ui.set_min_size(Vec2::new(content_w, *tops.last().unwrap_or(&0.0)));
+                // One extra row below the last: the empty line after a final line ending lives there.
+                let content_h = *tops.last().unwrap_or(&0.0) + if wrap { 0.0 } else { line_h };
+                ui.set_min_size(Vec2::new(content_w, content_h));
                 let origin = ui.max_rect().min;
                 let painter = ui.painter().clone();
+                let style = LineStyle {
+                    font: &font,
+                    tab_w,
+                    line_h,
+                    char_w,
+                    left: origin.x + gutter,
+                    selection: if focused {
+                        ACCENT.gamma_multiply(0.38)
+                    } else {
+                        faint().gamma_multiply(0.35)
+                    },
+                };
+                // Which buffer line and offset a point on screen means.
+                let locate = |ui: &egui::Ui, editor: &Editor, pos: Pos2| {
+                    let row = ((pos.y - origin.y) / line_h).floor().max(0.0) as usize;
+                    let change = rows.get(row).and_then(|r| r.change);
+                    let last = editor.index.len() - 1;
+                    let line = if row >= rows.len() {
+                        last
+                    } else {
+                        // Filler rows belong to the line above them.
+                        let mut r = row;
+                        let old = loop {
+                            if let Some(l) = rows[r].cells.get(pane).and_then(|c| c.line) {
+                                break Some(l);
+                            }
+                            if r == 0 {
+                                break None;
+                            }
+                            r -= 1;
+                        };
+                        match old {
+                            Some(o) => editor.buffer_line(o).unwrap_or(editor.line()).min(last),
+                            None => 0,
+                        }
+                    };
+                    let body = editor.body(text_buf, line);
+                    let display = Display::new(body, tab_w);
+                    let shown = &display.text[..display.byte_at_column(MAX_COLS)];
+                    let galley = ui.fonts(|f| {
+                        f.layout_no_wrap(shown.to_owned(), font.clone(), Color32::WHITE)
+                    });
+                    let column = galley
+                        .cursor_from_pos(Vec2::new(pos.x - style.left, 0.0))
+                        .index;
+                    (editor.offset_at(text_buf, line, column), change)
+                };
+                if !wrap {
+                    let area = Rect::from_min_size(origin, Vec2::new(content_w, content_h));
+                    let response = ui.interact(area, editor_id, Sense::click_and_drag());
+                    if response.hovered() {
+                        ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::Text);
+                    }
+                    let (pressed, shift, pointer) = ui.input(|i| {
+                        (
+                            i.pointer.primary_pressed(),
+                            i.modifiers.shift,
+                            i.pointer.latest_pos(),
+                        )
+                    });
+                    if let (true, true, Some(pos)) = (pressed, response.hovered(), pointer) {
+                        response.request_focus();
+                        let (offset, change) = locate(ui, editor, pos);
+                        editor.move_to(offset, shift);
+                        editor.last_input = now;
+                        out.clicked = Some(change);
+                    } else if let (true, Some(pos)) = (response.dragged(), pointer) {
+                        let (offset, _) = locate(ui, editor, pos);
+                        editor.move_to(offset, true);
+                        // Dragging past the top or bottom edge keeps scrolling.
+                        let clip = ui.clip_rect();
+                        if pos.y < clip.top() {
+                            scroll_by = -((clip.top() - pos.y) * 0.3 + 4.0);
+                        } else if pos.y > clip.bottom() {
+                            scroll_by = (pos.y - clip.bottom()) * 0.3 + 4.0;
+                        }
+                        if scroll_by != 0.0 {
+                            ui.ctx().request_repaint();
+                        }
+                    }
+                    if response.double_clicked() {
+                        let (a, b) = editor.word_range(text_buf, editor.cursor);
+                        editor.anchor = a;
+                        editor.cursor = b;
+                    }
+                    if response.triple_clicked() {
+                        let (a, b) = editor.line_range(text_buf, editor.cursor);
+                        editor.anchor = a;
+                        editor.cursor = b;
+                    }
+                }
+                let editor: &Editor = editor;
                 let first = tops.partition_point(|t| *t <= view.min.y).saturating_sub(1);
                 for index in first..rows.len() {
                     if tops[index] > view.max.y {
@@ -378,37 +690,14 @@ impl QiffApp {
                             pane_color(pane),
                         );
                     }
-                    if !wrap {
-                        // Positions come from the laid-out text, so tabs and wide glyphs are right (B23).
-                        let measure = |t: &str| {
-                            ui.fonts(|f| {
-                                f.layout_no_wrap(t.to_owned(), font.clone(), Color32::WHITE)
-                                    .size()
-                                    .x
-                            })
-                        };
-                        for &(start, end) in &cell.spans {
-                            if end > content.len()
-                                || !content.is_char_boundary(start)
-                                || !content.is_char_boundary(end)
-                            {
-                                continue;
-                            }
-                            let x = rect.left()
-                                + gutter
-                                + text_width(&measure, &content[..start], char_w);
-                            let w = text_width(&measure, &content[start..end], char_w);
-                            painter.rect_filled(
-                                Rect::from_min_size(
-                                    Pos2::new(x, rect.top() + 1.0),
-                                    Vec2::new(w, line_h - 2.0),
-                                ),
-                                2.0,
-                                tint.gamma_multiply(0.38),
-                            );
-                        }
-                    }
-                    if let Some(line) = cell.line {
+                    // The comparison numbers lines as they were when it ran; after a structural
+                    // edit the editor says which buffer line that is now.
+                    let buffer_line = match (wrap, cell.line) {
+                        (false, Some(old)) => editor.buffer_line(old),
+                        (true, line) => line,
+                        _ => None,
+                    };
+                    if let Some(line) = buffer_line {
                         painter.text(
                             Pos2::new(rect.left() + gutter - 8.0, rect.top() + 3.0),
                             egui::Align2::RIGHT_TOP,
@@ -416,6 +705,18 @@ impl QiffApp {
                             FontId::monospace(11.0),
                             faint(),
                         );
+                        if !wrap {
+                            paint_line(
+                                &painter,
+                                &style,
+                                editor,
+                                text_buf,
+                                line,
+                                rect.top(),
+                                cell,
+                                tint,
+                            );
+                        }
                     }
                     if wrap && !content.is_empty() {
                         let mut job =
@@ -435,111 +736,30 @@ impl QiffApp {
                         out.clicked = Some(row.change);
                     }
                 }
-                if !wrap {
-                    // Per buffer line: its comparison row and how many filler rows follow it, so the editor lines up
-                    // with the other panes. Rebuilt only when the comparison changes, not every frame (B20).
-                    let map_id = egui::Id::new(("qiff-linemap", ws_id, pane));
-                    let map = match ui
-                        .data(|d| d.get_temp::<std::sync::Arc<LineMap>>(map_id))
-                        .filter(|m| m.revision == revision)
-                    {
-                        Some(map) => map,
-                        None => {
-                            let map = std::sync::Arc::new(LineMap::build(rows, pane, revision));
-                            ui.data_mut(|d| d.insert_temp(map_id, map.clone()));
-                            map
-                        }
-                    };
-                    let (lead, info) = (map.lead, &map.info);
-                    let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, _wrap: f32| {
-                        // Cheap key plus a memcmp of the text: hashing a large buffer every frame was the main cost.
-                        let key = {
-                            use std::hash::{Hash, Hasher};
-                            let mut h = std::collections::hash_map::DefaultHasher::new();
-                            (generation, busy, line_h.to_bits(), text().to_array()).hash(&mut h);
-                            h.finish()
-                        };
-                        if let Some(cache) = ui.data(|d| d.get_temp::<GalleyCache>(cache_id)) {
-                            if cache.1 == key && cache.0 == buf.as_str() {
-                                return cache.2.clone();
-                            }
-                        }
-                        let mut job = egui::text::LayoutJob::default();
-                        job.wrap.max_width = f32::INFINITY;
-                        let fill0 = info.first().map_or(0, |i| i.1);
-                        job.first_row_min_height = line_h * (1 + lead + fill0) as f32;
-                        for (line, piece) in buf.as_str().split_inclusive('\n').enumerate() {
-                            let (row, fill) = info.get(line).copied().unwrap_or((None, 0));
-                            let height = Some(line_h * (1 + fill) as f32);
-                            let valign = if line == 0 {
-                                egui::Align::BOTTOM
-                            } else {
-                                egui::Align::TOP
-                            };
-                            let body = piece.strip_suffix('\n').unwrap_or(piece);
-                            let body = body.strip_suffix('\r').unwrap_or(body);
-                            let _ = (row, body);
-                            let mut sub =
-                                line_job(piece, &[], Color32::TRANSPARENT, &font, height, valign);
-                            job.sections
-                                .extend(sub.sections.drain(..).map(|mut section| {
-                                    section.byte_range = section.byte_range.start + job.text.len()
-                                        ..section.byte_range.end + job.text.len();
-                                    section
-                                }));
-                            job.text.push_str(piece);
-                        }
-                        if job.text.is_empty() {
-                            job.append(
-                                "",
-                                0.0,
-                                egui::TextFormat {
-                                    font_id: font.clone(),
-                                    line_height: Some(line_h),
-                                    ..Default::default()
-                                },
-                            );
-                        }
-                        let galley = ui.fonts(|f| f.layout_job(job));
-                        ui.data_mut(|d| {
-                            d.insert_temp::<GalleyCache>(
-                                cache_id,
-                                std::sync::Arc::new((buf.as_str().to_owned(), key, galley.clone())),
-                            )
-                        });
-                        galley
-                    };
-                    let editor = egui::TextEdit::multiline(buffer)
-                        .id_salt(("qiff-editor", ws_id, pane))
-                        .font(font.clone())
-                        .interactive(!read_only)
-                        .frame(false)
-                        .lock_focus(true)
-                        .desired_width(content_w - gutter - 8.0)
-                        .desired_rows(1)
-                        .margin(egui::Margin {
-                            left: gutter.min(127.0) as i8,
-                            right: 8,
-                            top: 3,
-                            bottom: 0,
-                        })
-                        .layouter(&mut layouter)
-                        .show(ui);
-                    out.edited = editor.response.changed();
-                    out.focused = editor.response.has_focus();
-                    if editor.response.clicked() {
-                        if let Some(range) = editor.cursor_range {
-                            let line = buffer
-                                .chars()
-                                .take(range.primary.index)
-                                .filter(|c| *c == '\n')
-                                .count();
-                            out.clicked = Some(
-                                info.get(line)
-                                    .and_then(|i| i.0)
-                                    .and_then(|r| rows[r].change),
-                            );
-                        }
+                if let (false, Some(map)) = (wrap, &map) {
+                    let line = editor.line();
+                    let row = row_of_line(map, editor, line);
+                    let top = origin.y + row as f32 * line_h;
+                    let caret = paint_caret(
+                        ui,
+                        &painter,
+                        &style,
+                        editor,
+                        text_buf,
+                        line,
+                        top,
+                        caret_blink_on || editor.has_selection(),
+                    );
+                    if reveal {
+                        // Horizontal: keep the caret in view; the vertical position is handled by the caller.
+                        let y_range = origin.y + view.min.y..=origin.y + view.max.y;
+                        ui.scroll_to_rect(
+                            Rect::from_x_y_ranges(
+                                caret.center().x - 40.0..=caret.center().x + 60.0,
+                                y_range,
+                            ),
+                            None,
+                        );
                     }
                 }
                 out.chunk = chunk_actions(
@@ -556,6 +776,12 @@ impl QiffApp {
                 );
             });
         out.offset = scroll.state.offset.y;
+        if let Some(y) = target_offset {
+            out.offset = y;
+        } else if scroll_by != 0.0 {
+            out.offset = (scroll_y + scroll_by).max(0.0);
+        }
+        out.focused = !wrap && ui.memory(|m| m.has_focus(editor_id));
         out
     }
 }
@@ -564,35 +790,6 @@ impl QiffApp {
 mod tests {
     use super::*;
     use qiff::diff;
-
-    #[test]
-    fn highlight_positions_follow_the_laid_out_text() {
-        // B23: tabs and wide glyphs are not one column each.
-        let ctx = egui::Context::default();
-        let _ = ctx.run(Default::default(), |_| {});
-        let font = FontId::monospace(12.5);
-        let measure = |t: &str| {
-            ctx.fonts(|f| {
-                f.layout_no_wrap(t.to_owned(), font.clone(), Color32::WHITE)
-                    .size()
-                    .x
-            })
-        };
-        let char_w = measure("0");
-        assert!((text_width(&measure, "abc", char_w) - 3.0 * char_w).abs() < 0.01);
-        let tabbed = text_width(&measure, "\tx", char_w);
-        assert!(
-            (tabbed - 2.0 * char_w).abs() > 0.5,
-            "a tab is measured, not counted as one column ({tabbed} vs {})",
-            2.0 * char_w
-        );
-        assert!((tabbed - measure("\tx")).abs() < 0.01);
-        // Anything that is not plain ASCII goes to the real layout (the default fonts have no CJK,
-        // so compare against a stand-in measurement rather than a glyph width).
-        assert_eq!(text_width(&|_: &str| 123.0, "日本", char_w), 123.0);
-        assert_eq!(text_width(&|_: &str| 123.0, "é", char_w), 123.0);
-        assert_eq!(text_width(&|_: &str| 123.0, "plain", char_w), 5.0 * char_w);
-    }
 
     #[test]
     fn the_line_map_matches_the_rows_and_carries_the_comparison_revision() {

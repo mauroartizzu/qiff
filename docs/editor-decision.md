@@ -27,3 +27,12 @@ Keep `TextEdit` out of the pane code once stage 2 passes the existing editing te
 Cost: roughly 1,500-2,500 lines of new code and the largest risk is IME. Extending `TextEdit` is cheaper now but cannot be virtualised, so large files stay slow and Phase 4 features (column selection, multiple cursors, bracket matching) would fight it.
 
 `ropey` is MIT licensed.
+
+## Decision and what was built (approved: custom editor, smooth like VS Code)
+`src/editor.rs` is the editor core and `ui/pane.rs` draws it; `TextEdit` is gone from the panes.
+
+One change from the recommendation above: the text stays a `String` (the pane's canonical text) with an incrementally updated line index, not a rope. Editing a 18 MB `String` costs about 0.5 ms, which is small next to a 16 ms frame, and it avoids changing every place that reads `Pane.text` (diff, save, undo). The rope can be added behind `Pane.text` later if multi-cursor editing needs it.
+
+Measured after the change (release build, 4 panes of 20,000 lines): idle frame 0.73 ms (was 2.5 ms), one keystroke 0.66 ms (was about 19 ms for the layout alone), Enter 1.2 ms.
+
+Not verified: input-method composition on real systems (events and caret position are wired), and behaviour in a real window with a mouse; only headless tests and screenshots so far. Wrapped view is still read-only. Not built yet: syntax colouring, rectangular selection, multiple cursors.

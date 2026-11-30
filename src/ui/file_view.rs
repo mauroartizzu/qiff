@@ -136,6 +136,7 @@ impl QiffApp {
         let mut chunk = None;
         let mut edited_any = false;
         let mut edited_panes = Vec::new();
+        let mut structural = false;
         let mut reorder = None;
         for (slot, &pane) in shown.iter().enumerate() {
             let rect = pane_rect(slot);
@@ -338,6 +339,7 @@ impl QiffApp {
                         self.editor_focused = true;
                     }
                     edited_any |= out.edited;
+                    structural |= out.structural;
                     if out.edited {
                         edited_panes.push(pane);
                     }
@@ -392,6 +394,9 @@ impl QiffApp {
             for pane in edited_panes {
                 workspace.typed(pane, now);
             }
+        }
+        if structural {
+            self.after_structural_edit();
         }
         match chunk {
             Some(Chunk::Copy { change, from, to }) => {

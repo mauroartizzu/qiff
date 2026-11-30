@@ -357,6 +357,22 @@ impl QiffApp {
         true
     }
 
+    /// Typing added or removed lines. Small files are re-compared right now so the panes never look
+    /// misaligned; large ones are compared in the background at once (the editor maps old rows onto
+    /// the new text meanwhile).
+    pub(crate) fn after_structural_edit(&mut self) {
+        let lines: usize = match &self.workspace().view {
+            View::Files { panes, .. } => panes.iter().map(|p| p.editor.index.len()).sum(),
+            _ => 0,
+        };
+        // About 20 ms of comparison work: more than that would stall typing.
+        if lines <= 4_000 {
+            self.refresh_comparison();
+        } else {
+            self.schedule();
+        }
+    }
+
     /// Recompute the comparison now, on this thread, so the next block action sees current ranges.
     /// The background job still runs after typing; this is for one-shot edits like block copies.
     pub(crate) fn refresh_comparison(&mut self) {
@@ -367,6 +383,10 @@ impl QiffApp {
         };
         let owned: Vec<String> = panes.iter().map(|p| p.text.clone()).collect();
         *comparison = diff::compare_with(&owned, &options);
+        // A fresh comparison matches the text exactly: nothing is stale any more.
+        for pane in panes.iter_mut() {
+            pane.editor.stale = None;
+        }
         if workspace
             .selected_change
             .is_some_and(|c| c >= comparison.changes.len())
@@ -396,6 +416,7 @@ impl QiffApp {
             let before = std::mem::take(&mut panes[destination].text);
             panes[destination].text =
                 comparison.combine_block(&before, destination, change, source, how);
+            panes[destination].touch();
             let (verb, tail) = match how {
                 diff::Splice::Replace => ("Replaced", "with"),
                 diff::Splice::SourceFirst => ("Inserted", "above the lines in"),
@@ -453,6 +474,7 @@ impl QiffApp {
             for d in (0..n).filter(|d| *d != source) {
                 let before = std::mem::take(&mut panes[d].text);
                 panes[d].text = comparison.replace_block(&before, d, change, source);
+                panes[d].touch();
                 steps.push((d, before));
             }
             let title = format!(
@@ -555,6 +577,7 @@ impl QiffApp {
             };
             let before = std::mem::take(&mut panes[pane].text);
             panes[pane].text = comparison.delete_block(&before, pane, change);
+            panes[pane].touch();
             let label = format!("Deleted change {} from {}", change + 1, panes[pane].label);
             workspace.record(pane, before, label.clone());
             workspace.focused_pane = pane;

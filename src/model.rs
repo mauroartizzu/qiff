@@ -22,6 +22,16 @@ pub struct Pane {
     pub read_only: bool,
     /// What the file looked like when it was loaded or last saved; used to notice outside changes.
     pub disk: Option<DiskState>,
+    /// Changes to a new, process-unique value whenever the text is replaced or edited, so caches
+    /// built from the text (the editor's line index) know when to rebuild.
+    pub rev: u64,
+    pub editor: crate::editor::Editor,
+}
+
+static PANE_REVISIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_revision() -> u64 {
+    PANE_REVISIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Size, modification time and content hash of a file at one moment (B04).
@@ -83,7 +93,14 @@ impl Pane {
             format: Format::default(),
             read_only: false,
             disk: None,
+            rev: next_revision(),
+            editor: crate::editor::Editor::default(),
         }
+    }
+
+    /// Call after changing `text` directly.
+    pub fn touch(&mut self) {
+        self.rev = next_revision();
     }
 
     pub fn modified(&self) -> bool {
@@ -489,7 +506,9 @@ impl Workspace {
             return None;
         };
         let p = panes.get_mut(edit.pane)?;
-        if !edit.apply(&mut p.text, back) {
+        let applied = edit.apply(&mut p.text, back);
+        p.touch();
+        if !applied {
             // The text no longer matches what this step expects (it changed some other way): stop
             // rather than corrupt it.
             self.undo.clear();
