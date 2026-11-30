@@ -18,6 +18,7 @@ The release workflow publishes the section matching the pushed tag as the GitHub
 - On macOS the shortcuts use ⌘ instead of Ctrl. (B16)
 - Undo and redo keep working inside the Find box, and shortcuts do nothing while a question dialog is open. (B17)
 - Block copy/delete can no longer edit the wrong lines when you copy right after typing: actions on an out-of-date comparison are refused and the comparison refreshed. (B06)
+- Reload no longer loses edits when a file cannot be read (nothing is replaced unless every file loads), and *Reload, Don't save* can be undone. Reload keeps Ignore blank lines / Ignore line endings, the overview setting, the selected change and the tab title. (B07, B08)
 
 ### Changed
 - Internal: CI checks `cargo fmt` and `clippy -D warnings`; the UI code is split into real modules (`app/`, `ui/`); byte-exact test fixtures and property tests for the comparison engine. No behaviour change.

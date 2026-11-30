@@ -19,20 +19,7 @@ impl QiffApp {
                     self.pending = Some(Pending::Reload(self.workspace().id));
                     return;
                 }
-                let paths = self.workspace().paths();
-                if paths.len() == self.workspace().pane_count() {
-                    match model::from_paths(self.workspace().id, paths) {
-                        Ok(mut workspace) => {
-                            workspace.show_map = self.workspace().show_map;
-                            self.workspaces[self.active] = workspace;
-                            self.schedule();
-                            self.toast("Reloaded from disk");
-                        }
-                        Err(e) => self.toast(e),
-                    }
-                } else {
-                    self.toast("The example has no files on disk. Open a comparison to reload.");
-                }
+                self.reload(self.active);
             }
             Action::Next => self.navigate(1),
             Action::Previous => self.navigate(-1),
@@ -88,6 +75,28 @@ impl QiffApp {
         }
         if self.active > index || self.active >= self.workspaces.len() {
             self.active = self.active.saturating_sub(1);
+        }
+    }
+
+    /// Re-read a workspace's files. The old workspace is replaced only when every file loads.
+    pub(crate) fn reload(&mut self, index: usize) {
+        let workspace = &self.workspaces[index];
+        if workspace.paths().len() != workspace.pane_count() {
+            self.toast("The example has no files on disk. Open a comparison to reload.");
+            return;
+        }
+        match model::reload_workspace(workspace) {
+            Ok(fresh) => {
+                self.workspaces[index] = fresh;
+                if index == self.active {
+                    self.schedule();
+                } else {
+                    let jobs = self.jobs.clone();
+                    self.workspaces[index].schedule(&jobs);
+                }
+                self.toast("Reloaded from disk");
+            }
+            Err(e) => self.toast(format!("Reload failed, nothing was changed: {e}")),
         }
     }
 
@@ -212,13 +221,8 @@ impl QiffApp {
             }
             Pending::Reload(id) => {
                 if let Some(index) = self.workspaces.iter().position(|w| w.id == id) {
-                    if let View::Files { panes, .. } = &mut self.workspaces[index].view {
-                        for pane in panes.iter_mut() {
-                            pane.text = pane.saved.clone();
-                        }
-                    }
                     self.active = index;
-                    self.action(Action::Reload, ctx);
+                    self.reload(index);
                 }
             }
             Pending::Quit => {

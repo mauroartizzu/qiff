@@ -425,6 +425,38 @@ pub fn from_paths(id: u64, paths: Vec<PathBuf>) -> Result<Workspace, String> {
     })
 }
 
+/// Reads every input again and returns the refreshed workspace. Nothing is replaced unless every
+/// file loads (B07), the view options survive (B08), and the old text of each changed pane goes
+/// on the undo stack, so a reload can be undone. `generation` keeps counting up, so a comparison
+/// still running for the old workspace can never be applied to the new one.
+pub fn reload_workspace(old: &Workspace) -> Result<Workspace, String> {
+    let mut new = from_paths(old.id, old.paths())?;
+    new.generation = old.generation;
+    new.title = old.title.clone();
+    new.ignore_blank = old.ignore_blank;
+    new.ignore_eol = old.ignore_eol;
+    new.changes_only = old.changes_only;
+    new.query = old.query.clone();
+    new.collapsed = old.collapsed.clone();
+    new.show_map = old.show_map;
+    new.selected_change = old.selected_change;
+    new.selected_entry = old.selected_entry;
+    new.focused_pane = old.focused_pane.min(new.pane_count().saturating_sub(1));
+    new.undo = old.undo.clone();
+    new.redo = Vec::new();
+    if let (View::Files { panes: before, .. }, View::Files { panes: after, .. }) =
+        (&old.view, &new.view)
+    {
+        for (index, (was, now)) in before.iter().zip(after).enumerate() {
+            if was.text != now.text {
+                new.undo
+                    .push((index, was.text.clone(), "Reload from disk".into()));
+            }
+        }
+    }
+    Ok(new)
+}
+
 /// Pane titles: each input's file or folder name, or the full paths when two names are the same.
 pub fn display_names(paths: &[PathBuf]) -> Vec<String> {
     let names: Vec<String> = paths
@@ -889,6 +921,54 @@ mod tests {
         set(&mut w, "x");
         w.typed(0, 20.0);
         assert!(w.redo().is_none());
+    }
+
+    #[test]
+    fn reload_keeps_options_is_undoable_and_never_loses_edits_on_failure() {
+        let dir = std::env::temp_dir().join(format!("qiff-reload-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("a.txt"), dir.join("b.txt"));
+        std::fs::write(&a, "one\n").unwrap();
+        std::fs::write(&b, "two\n").unwrap();
+        let mut old = from_paths(7, vec![a.clone(), b.clone()]).unwrap();
+        old.generation = 41;
+        old.ignore_blank = true;
+        old.ignore_eol = true;
+        old.show_map = false;
+        old.selected_change = Some(2);
+        if let View::Files { panes, .. } = &mut old.view {
+            panes[0].text.push_str("my edit\n");
+        }
+        // B07: a file that cannot be read means no reload at all; the edit survives in `old`.
+        std::fs::remove_file(&b).unwrap();
+        assert!(reload_workspace(&old).is_err());
+        let View::Files { panes, .. } = &old.view else {
+            panic!()
+        };
+        assert_eq!(panes[0].text, "one\nmy edit\n");
+        // B08: options, selection and generation survive.
+        std::fs::write(&b, "two\n").unwrap();
+        std::fs::write(&a, "changed on disk\n").unwrap();
+        let mut fresh = reload_workspace(&old).unwrap();
+        assert!(fresh.ignore_blank && fresh.ignore_eol && !fresh.show_map);
+        assert_eq!(fresh.selected_change, Some(2));
+        assert_eq!(fresh.generation, 41);
+        assert_eq!(
+            (fresh.id, fresh.title.as_str()),
+            (old.id, old.title.as_str())
+        );
+        let View::Files { panes, .. } = &fresh.view else {
+            panic!()
+        };
+        assert_eq!(panes[0].text, "changed on disk\n");
+        // The reload itself can be undone, back to the edited text.
+        assert_eq!(fresh.undo().as_deref(), Some("Reload from disk"));
+        let View::Files { panes, .. } = &fresh.view else {
+            panic!()
+        };
+        assert_eq!(panes[0].text, "one\nmy edit\n");
+        assert_eq!(panes[1].text, "two\n");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
