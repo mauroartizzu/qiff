@@ -80,6 +80,8 @@ pub struct QiffApp {
     pub(crate) editor_focused: bool,
     /// A save was refused because the file changed on disk; waiting for the user's answer.
     pub(crate) conflict: Option<Conflict>,
+    /// Change list rows for (workspace id, comparison revision), so they are not rebuilt every frame.
+    pub(crate) change_rows_cache: Option<(u64, u64, std::sync::Arc<Vec<ChangeRow>>)>,
 }
 
 #[derive(Clone)]
@@ -159,6 +161,7 @@ impl QiffApp {
             quit_confirmed: false,
             editor_focused: false,
             conflict: None,
+            change_rows_cache: None,
         };
         if let Some(paths) = initial.clone().filter(|p| p.len() == 1) {
             // One path is not a comparison yet: open the start screen with it already chosen.

@@ -24,6 +24,8 @@ The release workflow publishes the section matching the pushed tag as the GitHub
 - Linux: opening one or more files from a file manager works; a single file opens the start screen with it chosen. (B18)
 - `qiff --update` checks the download against the release's `SHA256SUMS.txt` before installing anything, and works in a private temporary folder with an unpredictable name. (B21)
 - Undo history stores only the changed text instead of a copy of the whole file per step, and is capped at 32 MB, so editing large files no longer exhausts memory. (B19)
+- Large files scroll and redraw faster: the change list and the per-pane line map are rebuilt only when the comparison changes (4×20k lines: about 3.5 ms to 2 ms per frame). (B20)
+- Word highlights line up with the text on lines with tabs or non-ASCII characters. (B23)
 
 ### Changed
 - Internal: CI checks `cargo fmt` and `clippy -D warnings`; the UI code is split into real modules (`app/`, `ui/`); byte-exact test fixtures and property tests for the comparison engine. No behaviour change.

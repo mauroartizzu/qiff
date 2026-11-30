@@ -145,6 +145,26 @@ mod ui_tests {
         assert!(!app.workspace().can_undo());
     }
 
+    /// B20: the change list is rebuilt only when the comparison changes.
+    #[test]
+    fn change_rows_are_cached_per_comparison() {
+        let ctx = egui::Context::default();
+        let mut app = QiffApp::new(&ctx, None, false);
+        let first = app.change_rows();
+        assert!(!first.is_empty());
+        assert!(
+            std::sync::Arc::ptr_eq(&first, &app.change_rows()),
+            "same comparison, same rows"
+        );
+        app.workspace_mut().selected_change = Some(0);
+        app.replace(1, 0); // refreshes the comparison
+        let second = app.change_rows();
+        assert!(
+            !std::sync::Arc::ptr_eq(&first, &second),
+            "new comparison, new rows"
+        );
+    }
+
     /// B18: a file manager's "Open with" can pass a single path; that opens the start screen with it chosen.
     #[test]
     fn a_single_path_opens_the_start_screen_with_it_selected() {

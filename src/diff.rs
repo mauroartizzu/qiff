@@ -39,7 +39,11 @@ pub struct FileComparison {
     pub changes: Vec<Change>,
     /// Original, unaligned lines keep replacement indices independent of display.
     pub original_lines: Vec<Vec<String>>,
+    /// Changes with every comparison computed; lets callers cache what they derive from it (B20).
+    pub revision: u64,
 }
+
+static REVISIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 impl FileComparison {
     pub fn next_change(&self, current: Option<usize>, direction: i32) -> Option<usize> {
@@ -521,6 +525,7 @@ pub fn compare_with(texts: &[String], options: &Options) -> FileComparison {
     }
     let mut result = FileComparison {
         original_lines: lines.clone(),
+        revision: REVISIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         ..FileComparison::default()
     };
     let mut active: Option<usize> = None;
@@ -1502,6 +1507,14 @@ mod tests {
             "the rest is still listed"
         );
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn every_comparison_has_its_own_revision() {
+        let texts = ["a".to_owned(), "b".to_owned()];
+        let (one, two) = (compare(&texts, false), compare(&texts, false));
+        assert_ne!(one.revision, two.revision);
+        assert_eq!(FileComparison::default().revision, 0);
     }
 
     #[test]

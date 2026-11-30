@@ -1,7 +1,7 @@
 //! Property tests over 2-4 small random files (invariants I1-I5 of QIFF_PLAN.md).
 //!
-//! Tests that fail on the 0.2.5 baseline are `#[ignore]`d with the bug they expose; the
-//! commit that fixes the bug removes the ignore. Run them with `cargo test -- --ignored`.
+//! All five properties run on every `cargo test`. They were first written as `#[ignore]`d tests that
+//! failed on the 0.2.5 baseline (B01, B02, B10); the commits that fixed those bugs enabled them.
 
 use proptest::prelude::*;
 use qiff::{

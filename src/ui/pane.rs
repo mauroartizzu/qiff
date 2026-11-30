@@ -20,8 +20,53 @@ pub(crate) enum Chunk {
     },
 }
 
+/// For each line of a pane's text: its comparison row and how many filler rows follow it.
+pub(crate) struct LineMap {
+    revision: u64,
+    lead: usize,
+    info: Vec<(Option<usize>, usize)>,
+}
+
+impl LineMap {
+    pub(crate) fn build(rows: &[qiff::diff::DiffRow], pane: usize, revision: u64) -> Self {
+        let mut lead = 0usize;
+        let mut info: Vec<(Option<usize>, usize)> = Vec::new();
+        let mut last = None;
+        for (index, row) in rows.iter().enumerate() {
+            match row.cells.get(pane).and_then(|c| c.line) {
+                Some(line) => {
+                    if info.len() <= line {
+                        info.resize(line + 1, (None, 0));
+                    }
+                    info[line].0 = Some(index);
+                    last = Some(line);
+                }
+                None => match last {
+                    Some(line) => info[line].1 += 1,
+                    None => lead += 1,
+                },
+            }
+        }
+        LineMap {
+            revision,
+            lead,
+            info,
+        }
+    }
+}
+
+/// Width of `text` in the editor font. Plain ASCII is one column per character; anything with tabs
+/// or wider glyphs is measured by `measure` (the real layout).
+pub(crate) fn text_width(measure: &dyn Fn(&str) -> f32, text: &str, char_w: f32) -> f32 {
+    if text.bytes().all(|b| b.is_ascii() && b != b'\t') {
+        text.len() as f32 * char_w
+    } else {
+        measure(text)
+    }
+}
+
 /// Editor galley cache per pane: (text it was laid out from, style key, galley).
-pub(crate) type GalleyCache = std::sync::Arc<(String, u64, std::sync::Arc<egui::Galley>)>;
+type GalleyCache = std::sync::Arc<(String, u64, std::sync::Arc<egui::Galley>)>;
 
 #[derive(Default)]
 pub(crate) struct PaneOut {
@@ -222,6 +267,7 @@ impl QiffApp {
             return PaneOut::default();
         };
         let comparison: &qiff::diff::FileComparison = comparison;
+        let revision = comparison.revision;
         let read_only = panes[pane].read_only;
         let buffer = &mut panes[pane].text;
         let rows = &comparison.rows;
@@ -284,7 +330,14 @@ impl QiffApp {
                         );
                     }
                     if !wrap {
-                        // ponytail: monospace column math; tabs / wide glyphs shift highlights, measure the galley if that matters.
+                        // Positions come from the laid-out text, so tabs and wide glyphs are right (B23).
+                        let measure = |t: &str| {
+                            ui.fonts(|f| {
+                                f.layout_no_wrap(t.to_owned(), font.clone(), Color32::WHITE)
+                                    .size()
+                                    .x
+                            })
+                        };
                         for &(start, end) in &cell.spans {
                             if end > content.len()
                                 || !content.is_char_boundary(start)
@@ -294,8 +347,8 @@ impl QiffApp {
                             }
                             let x = rect.left()
                                 + gutter
-                                + content[..start].chars().count() as f32 * char_w;
-                            let w = content[start..end].chars().count() as f32 * char_w;
+                                + text_width(&measure, &content[..start], char_w);
+                            let w = text_width(&measure, &content[start..end], char_w);
                             painter.rect_filled(
                                 Rect::from_min_size(
                                     Pos2::new(x, rect.top() + 1.0),
@@ -334,25 +387,21 @@ impl QiffApp {
                     }
                 }
                 if !wrap {
-                    // Per buffer line: its comparison row and how many filler rows follow it, so the editor lines up with the other panes.
-                    let mut lead = 0usize;
-                    let mut info: Vec<(Option<usize>, usize)> = Vec::new();
-                    let mut last = None;
-                    for (index, row) in rows.iter().enumerate() {
-                        match row.cells.get(pane).and_then(|c| c.line) {
-                            Some(line) => {
-                                if info.len() <= line {
-                                    info.resize(line + 1, (None, 0));
-                                }
-                                info[line].0 = Some(index);
-                                last = Some(line);
-                            }
-                            None => match last {
-                                Some(line) => info[line].1 += 1,
-                                None => lead += 1,
-                            },
+                    // Per buffer line: its comparison row and how many filler rows follow it, so the editor lines up
+                    // with the other panes. Rebuilt only when the comparison changes, not every frame (B20).
+                    let map_id = egui::Id::new(("qiff-linemap", ws_id, pane));
+                    let map = match ui
+                        .data(|d| d.get_temp::<std::sync::Arc<LineMap>>(map_id))
+                        .filter(|m| m.revision == revision)
+                    {
+                        Some(map) => map,
+                        None => {
+                            let map = std::sync::Arc::new(LineMap::build(rows, pane, revision));
+                            ui.data_mut(|d| d.insert_temp(map_id, map.clone()));
+                            map
                         }
-                    }
+                    };
+                    let (lead, info) = (map.lead, &map.info);
                     let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, _wrap: f32| {
                         // Cheap key plus a memcmp of the text: hashing a large buffer every frame was the main cost.
                         let key = {
@@ -458,5 +507,51 @@ impl QiffApp {
             });
         out.offset = scroll.state.offset.y;
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use qiff::diff;
+
+    #[test]
+    fn highlight_positions_follow_the_laid_out_text() {
+        // B23: tabs and wide glyphs are not one column each.
+        let ctx = egui::Context::default();
+        let _ = ctx.run(Default::default(), |_| {});
+        let font = FontId::monospace(12.5);
+        let measure = |t: &str| {
+            ctx.fonts(|f| {
+                f.layout_no_wrap(t.to_owned(), font.clone(), Color32::WHITE)
+                    .size()
+                    .x
+            })
+        };
+        let char_w = measure("0");
+        assert!((text_width(&measure, "abc", char_w) - 3.0 * char_w).abs() < 0.01);
+        let tabbed = text_width(&measure, "\tx", char_w);
+        assert!(
+            (tabbed - 2.0 * char_w).abs() > 0.5,
+            "a tab is measured, not counted as one column ({tabbed} vs {})",
+            2.0 * char_w
+        );
+        assert!((tabbed - measure("\tx")).abs() < 0.01);
+        // Anything that is not plain ASCII goes to the real layout (the default fonts have no CJK,
+        // so compare against a stand-in measurement rather than a glyph width).
+        assert_eq!(text_width(&|_: &str| 123.0, "日本", char_w), 123.0);
+        assert_eq!(text_width(&|_: &str| 123.0, "é", char_w), 123.0);
+        assert_eq!(text_width(&|_: &str| 123.0, "plain", char_w), 5.0 * char_w);
+    }
+
+    #[test]
+    fn the_line_map_matches_the_rows_and_carries_the_comparison_revision() {
+        let c = diff::compare(&["a\nb\n".into(), "a\nX\nY\nb\n".into()], false);
+        let map = LineMap::build(&c.rows, 0, c.revision);
+        assert_eq!(map.revision, c.revision);
+        // Pane A has two lines; the two lines inserted in B show up as filler rows after line 0.
+        assert_eq!(map.info.len(), 2);
+        assert_eq!(map.info[0].1, 2);
+        assert_eq!(map.lead, 0);
     }
 }

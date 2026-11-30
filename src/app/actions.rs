@@ -426,10 +426,24 @@ impl QiffApp {
         self.refresh_comparison();
     }
 
-    pub(crate) fn change_rows(&self) -> Vec<ChangeRow> {
+    /// The change list rows, rebuilt only when the comparison changes (not every frame).
+    pub(crate) fn change_rows(&mut self) -> std::sync::Arc<Vec<ChangeRow>> {
+        let id = self.workspace().id;
         let View::Files { comparison, .. } = &self.workspace().view else {
-            return Vec::new();
+            return std::sync::Arc::default();
         };
+        let revision = comparison.revision;
+        if let Some((cached_id, cached_revision, rows)) = &self.change_rows_cache {
+            if (*cached_id, *cached_revision) == (id, revision) {
+                return rows.clone();
+            }
+        }
+        let rows = std::sync::Arc::new(Self::build_change_rows(comparison));
+        self.change_rows_cache = Some((id, revision, rows.clone()));
+        rows
+    }
+
+    fn build_change_rows(comparison: &diff::FileComparison) -> Vec<ChangeRow> {
         let mut counts = vec![0; comparison.changes.len()];
         for change in comparison.rows.iter().filter_map(|r| r.change) {
             counts[change] += 1;
