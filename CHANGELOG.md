@@ -6,6 +6,17 @@ The release workflow publishes the section matching the pushed tag as the GitHub
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-11-30
+
+### Added
+- `qiff --update` downloads and installs the latest release. It is the only network access qiff makes, and only when you run it.
+- Folder comparison is a foldable tree: folders start collapsed, fold with the arrow, double-click, Enter or Left / Right, plus *Expand all* / *Collapse all*. Folders containing differences are marked changed.
+- Find in folder comparisons accepts `*` and `?` wildcards (`*.rs`, `src/*test*`).
+
+### Changed
+- Much faster UI: the folder list and change list only build visible rows (20,000-entry folder view: 158 ms → 0.3 ms per frame), and the editor no longer hashes every file each frame.
+- Dependencies are optimised in debug builds so `cargo run` stays responsive.
+
 ## [0.1.0] - 2026-11-30
 
 ### Added
@@ -18,5 +29,6 @@ The release workflow publishes the section matching the pushed tag as the GitHub
 - Linux desktop entry and icon, user install script, and `.deb` package.
 - Release binaries for Linux, Windows and macOS (Intel and Apple Silicon).
 
-[Unreleased]: https://github.com/mauroartizzu/qiff/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/mauroartizzu/qiff/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/mauroartizzu/qiff/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/mauroartizzu/qiff/releases/tag/v0.1.0
