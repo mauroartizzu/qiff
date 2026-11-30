@@ -1,3 +1,4 @@
+use crate::align;
 use similar::{ChangeTag, TextDiff};
 use std::{
     collections::BTreeMap,
@@ -19,6 +20,8 @@ pub struct Cell {
     pub line: Option<usize>,
     pub state: CellState,
     pub spans: Vec<(usize, usize)>,
+    /// Which variant of this row's text the pane has: equal ids hold equal text; `None` when missing.
+    pub group: Option<u8>,
 }
 
 #[derive(Clone, Debug)]
@@ -30,6 +33,8 @@ pub struct DiffRow {
 #[derive(Clone, Debug)]
 pub struct Change {
     pub row: usize,
+    /// One past the last row of the hunk.
+    pub row_end: usize,
     pub ranges: Vec<(usize, usize)>,
 }
 
@@ -41,9 +46,61 @@ pub struct FileComparison {
     pub original_lines: Vec<Vec<String>>,
     /// Changes with every comparison computed; lets callers cache what they derive from it (B20).
     pub revision: u64,
+    /// The mode this comparison was computed for.
+    pub mode: CompareMode,
 }
 
 static REVISIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// How a hunk's source lines are combined with the destination's own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Splice {
+    /// The destination's lines are replaced.
+    Replace,
+    /// Source first, then the destination's own lines (insert above).
+    SourceFirst,
+    /// The destination's own lines, then the source's (insert below).
+    DestinationFirst,
+}
+
+/// How two inputs relate: hunks that differ, and the share of lines that are equal.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PairStat {
+    pub hunks: usize,
+    pub similarity: f32,
+}
+
+/// Every pair of inputs compared on its own (a plain two-way diff), for the A..D matrix.
+pub fn pair_matrix(texts: &[String], options: &Options) -> Vec<Vec<Option<PairStat>>> {
+    let n = texts.len();
+    let mut matrix = vec![vec![None; n]; n];
+    for i in 0..n {
+        for j in 0..n {
+            if i == j {
+                continue;
+            }
+            if j < i {
+                matrix[i][j] = matrix[j][i];
+                continue;
+            }
+            let pair = [texts[i].clone(), texts[j].clone()];
+            let c = compare_with(
+                &pair,
+                &Options {
+                    mode: CompareMode::Reference(0),
+                    ..options.clone()
+                },
+            );
+            let rows = c.rows.len().max(1);
+            let same = c.rows.iter().filter(|r| r.change.is_none()).count();
+            matrix[i][j] = Some(PairStat {
+                hunks: c.changes.len(),
+                similarity: same as f32 / rows as f32,
+            });
+        }
+    }
+    matrix
+}
 
 impl FileComparison {
     pub fn next_change(&self, current: Option<usize>, direction: i32) -> Option<usize> {
@@ -81,6 +138,30 @@ impl FileComparison {
         change: usize,
         source: usize,
     ) -> String {
+        self.splice(text, destination, change, source, Splice::Replace)
+    }
+
+    /// Puts the source's lines of this hunk next to the destination's and keeps both
+    /// (`SourceFirst` = insert above, `DestinationFirst` = insert below).
+    pub fn combine_block(
+        &self,
+        text: &str,
+        destination: usize,
+        change: usize,
+        source: usize,
+        order: Splice,
+    ) -> String {
+        self.splice(text, destination, change, source, order)
+    }
+
+    fn splice(
+        &self,
+        text: &str,
+        destination: usize,
+        change: usize,
+        source: usize,
+        how: Splice,
+    ) -> String {
         if !self.replace_range_is_valid(destination, change)
             || !self.replace_range_is_valid(source, change)
         {
@@ -91,17 +172,30 @@ impl FileComparison {
         };
         let (start, end) = c.ranges.get(destination).copied().unwrap_or((0, 0));
         let mut lines = inclusive_lines(text);
-        let mut replacement = self.replacement_lines(source, change);
         let (start, end) = (start.min(lines.len()), end.min(lines.len()));
+        let mut replacement = self.replacement_lines(source, change);
+        let own: Vec<String> = lines[start..end].to_vec();
+        match how {
+            Splice::Replace => {}
+            Splice::SourceFirst => replacement.extend(own),
+            Splice::DestinationFirst => {
+                let mut both = own;
+                both.append(&mut replacement);
+                replacement = both;
+            }
+        }
         if !replacement.is_empty() {
             let dominant = dominant_ending(&lines);
             // A final line without an ending cannot be followed by more lines, nor precede them.
             if start > 0 && ending_of(&lines[start - 1]) == Ending::None {
                 lines[start - 1].push_str(dominant.as_str());
             }
-            let last = replacement.last_mut().expect("not empty");
-            if ending_of(last) == Ending::None && end < lines.len() {
-                last.push_str(dominant.as_str());
+            // Inside the replacement too: a kept line without an ending that now has more after it.
+            let last_index = replacement.len() - 1;
+            for (i, line) in replacement.iter_mut().enumerate() {
+                if ending_of(line) == Ending::None && (i < last_index || end < lines.len()) {
+                    line.push_str(dominant.as_str());
+                }
             }
         }
         lines.splice(start..end, replacement);
@@ -241,163 +335,236 @@ fn dominant_ending(lines: &[String]) -> Ending {
     }
 }
 
-#[derive(Clone, Debug)]
-struct PairCell {
-    text: Option<(usize, String)>,
-    range: (usize, usize),
-}
-#[derive(Clone, Debug)]
-struct PairRow {
-    base: Option<(usize, String)>,
-    cells: Vec<PairCell>,
+/// How whitespace is treated when lines are compared.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Whitespace {
+    #[default]
+    Exact,
+    /// Ignore whitespace at the end of a line.
+    Trailing,
+    /// Treat any run of whitespace as one space; ignore trailing whitespace.
+    Amount,
+    /// Ignore every whitespace character.
+    All,
 }
 
-fn align_pair(base: &[String], other: &[String]) -> Vec<PairRow> {
-    // Every line takes part in the alignment, so every line gets a row. "Ignore blank lines" only
-    // changes how a row is classified (see `compare`), never which rows exist (B10).
-    let base_indices: Vec<usize> = (0..base.len()).collect();
-    let other_indices: Vec<usize> = (0..other.len()).collect();
-    let base_lines: Vec<&str> = base_indices.iter().map(|i| base[*i].as_str()).collect();
-    let other_lines: Vec<&str> = other_indices.iter().map(|i| other[*i].as_str()).collect();
-    let base_boundary = |index: usize| base_indices.get(index).copied().unwrap_or(base.len());
-    let other_boundary = |index: usize| other_indices.get(index).copied().unwrap_or(other.len());
-    let mut pairs = Vec::new();
-    // Positions come from running cursors, not from each op's own indices: `similar` can report
-    // stale positions on Delete/Insert ops (B01).
-    let (mut old_index, mut new_index) = (0, 0);
-    for operation in TextDiff::from_slices(&base_lines, &other_lines).ops() {
-        use similar::DiffOp;
-        let (this_old, this_new) = (old_index, new_index);
-        old_index += operation.old_range().len();
-        new_index += operation.new_range().len();
-        let (old_index, new_index) = (this_old, this_new);
-        match *operation {
-            DiffOp::Equal { len, .. } => {
-                for offset in 0..len {
-                    let a = base_indices[old_index + offset];
-                    let b = other_indices[new_index + offset];
-                    let text = base[a].clone();
-                    pairs.push(PairRow {
-                        base: Some((a, text.clone())),
-                        cells: vec![
-                            PairCell {
-                                text: Some((a, text.clone())),
-                                range: (a, a + 1),
-                            },
-                            PairCell {
-                                text: Some((b, text)),
-                                range: (b, b + 1),
-                            },
-                        ],
-                    });
-                }
-            }
-            DiffOp::Delete { old_len, .. } => {
-                let destination = other_boundary(new_index);
-                for offset in 0..old_len {
-                    let a = base_indices[old_index + offset];
-                    let text = base[a].clone();
-                    pairs.push(PairRow {
-                        base: Some((a, text.clone())),
-                        cells: vec![
-                            PairCell {
-                                text: Some((a, text)),
-                                range: (a, a + 1),
-                            },
-                            PairCell {
-                                text: None,
-                                range: (destination, destination),
-                            },
-                        ],
-                    });
-                }
-            }
-            DiffOp::Insert { new_len, .. } => {
-                let anchor = base_boundary(old_index);
-                for offset in 0..new_len {
-                    let b = other_indices[new_index + offset];
-                    pairs.push(PairRow {
-                        base: None,
-                        cells: vec![
-                            PairCell {
-                                text: None,
-                                range: (anchor, anchor),
-                            },
-                            PairCell {
-                                text: Some((b, other[b].clone())),
-                                range: (b, b + 1),
-                            },
-                        ],
-                    });
-                }
-            }
-            DiffOp::Replace {
-                old_len, new_len, ..
-            } => {
-                let old_end = base_boundary(old_index + old_len);
-                let new_end = other_boundary(new_index + new_len);
-                for offset in 0..old_len.max(new_len) {
-                    let a = (offset < old_len).then(|| base_indices[old_index + offset]);
-                    let b = (offset < new_len).then(|| other_indices[new_index + offset]);
-                    pairs.push(PairRow {
-                        base: a.map(|line| (line, base[line].clone())),
-                        cells: vec![
-                            PairCell {
-                                text: a.map(|line| (line, base[line].clone())),
-                                range: a.map_or((old_end, old_end), |line| (line, line + 1)),
-                            },
-                            PairCell {
-                                text: b.map(|line| (line, other[line].clone())),
-                                range: b.map_or((new_end, new_end), |line| (line, line + 1)),
-                            },
-                        ],
-                    });
-                }
-            }
+/// Which panes are coloured against which.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompareMode {
+    /// Every pane against the chosen one.
+    Reference(usize),
+    /// Exactly two panes; the others are carried along but not compared.
+    Pair(usize, usize),
+    /// Each pane against its neighbours (A-B-C-D).
+    Chain,
+    /// Identical variants share a group (`A | B C | D`).
+    Groups,
+}
+
+impl Default for CompareMode {
+    fn default() -> Self {
+        CompareMode::Reference(0)
+    }
+}
+
+impl CompareMode {
+    /// A mode that is valid for `panes` inputs (indices in range, a pair of two different panes).
+    pub fn clamped(self, panes: usize) -> CompareMode {
+        match self {
+            CompareMode::Reference(r) if r < panes => self,
+            CompareMode::Pair(a, b) if a < panes && b < panes && a != b => self,
+            CompareMode::Chain | CompareMode::Groups => self,
+            _ => CompareMode::Reference(0),
         }
     }
-    pairs
+
+    /// The panes a pane is compared with, in order of preference.
+    fn candidates(self, pane: usize, panes: usize) -> Vec<usize> {
+        match self {
+            CompareMode::Reference(r) => {
+                if pane == r {
+                    Vec::new()
+                } else {
+                    vec![r]
+                }
+            }
+            CompareMode::Pair(a, b) => {
+                if pane == a {
+                    vec![b]
+                } else if pane == b {
+                    vec![a]
+                } else {
+                    Vec::new()
+                }
+            }
+            CompareMode::Chain => {
+                let mut v = Vec::new();
+                if pane > 0 {
+                    v.push(pane - 1);
+                }
+                if pane + 1 < panes {
+                    v.push(pane + 1);
+                }
+                v
+            }
+            CompareMode::Groups => (0..panes).filter(|p| *p != pane).collect(),
+        }
+    }
+
+    /// Panes in the order they join the alignment: the ones being compared first.
+    fn order(self, panes: usize) -> Vec<usize> {
+        let first: Vec<usize> = match self {
+            CompareMode::Reference(r) => vec![r],
+            CompareMode::Pair(a, b) => vec![a, b],
+            _ => Vec::new(),
+        };
+        first
+            .iter()
+            .copied()
+            .chain((0..panes).filter(|p| !first.contains(p)))
+            .collect()
+    }
+
+    /// Every pair of panes this mode compares.
+    fn pairs(self, panes: usize) -> Vec<(usize, usize)> {
+        match self {
+            CompareMode::Reference(r) => (0..panes).filter(|p| *p != r).map(|p| (r, p)).collect(),
+            CompareMode::Pair(a, b) => vec![(a, b)],
+            CompareMode::Chain => (1..panes).map(|p| (p - 1, p)).collect(),
+            CompareMode::Groups => (0..panes)
+                .flat_map(|i| (i + 1..panes).map(move |j| (i, j)))
+                .collect(),
+        }
+    }
 }
 
-/// Align every pane against the first. Each base-line anchor owns one row,
-/// followed by any rows inserted immediately before that base line.
+/// Align every pane with the others and colour against pane A.
 pub fn compare(texts: &[String], ignore_blank: bool) -> FileComparison {
     compare_with(
         texts,
         &Options {
             ignore_blank,
-            ignore_eol: false,
+            ..Options::default()
         },
     )
 }
 
 /// What counts as a difference. Options only classify rows; every line always keeps its row.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Options {
     pub ignore_blank: bool,
     /// Treat `\n`, `\r\n` and `\r` (and a missing final newline) as equal.
     pub ignore_eol: bool,
+    pub whitespace: Whitespace,
+    pub ignore_case: bool,
+    /// Regular expressions; text they match is ignored (removed before comparing).
+    pub filters: Vec<String>,
+    pub mode: CompareMode,
+}
+
+impl Options {
+    /// True when anything makes the comparison looser than exact.
+    pub fn is_filtered(&self) -> bool {
+        self.ignore_blank
+            || self.ignore_eol
+            || self.whitespace != Whitespace::Exact
+            || self.ignore_case
+            || !self.filters.is_empty()
+    }
+
+    /// Short names of the active filters, for the status bar.
+    pub fn active_filters(&self) -> Vec<String> {
+        let mut v = Vec::new();
+        if self.ignore_eol {
+            v.push("line endings".to_owned());
+        }
+        match self.whitespace {
+            Whitespace::Exact => {}
+            Whitespace::Trailing => v.push("trailing whitespace".to_owned()),
+            Whitespace::Amount => v.push("amount of whitespace".to_owned()),
+            Whitespace::All => v.push("all whitespace".to_owned()),
+        }
+        if self.ignore_blank {
+            v.push("blank lines".to_owned());
+        }
+        if self.ignore_case {
+            v.push("case".to_owned());
+        }
+        for f in &self.filters {
+            v.push(format!("/{f}/"));
+        }
+        v
+    }
+
+    /// Patterns that are not valid regular expressions.
+    pub fn invalid_filters(&self) -> Vec<String> {
+        self.filters
+            .iter()
+            .filter(|f| regex::Regex::new(f).is_err())
+            .cloned()
+            .collect()
+    }
+}
+
+/// What a line is compared as, once the ignore options are applied.
+fn normalise(content: &str, ending: Ending, options: &Options, filters: &[regex::Regex]) -> String {
+    let mut text = std::borrow::Cow::Borrowed(content);
+    for filter in filters {
+        if filter.is_match(&text) {
+            text = std::borrow::Cow::Owned(filter.replace_all(&text, "").into_owned());
+        }
+    }
+    let mut text = match options.whitespace {
+        Whitespace::Exact => text.into_owned(),
+        Whitespace::Trailing => text.trim_end().to_owned(),
+        Whitespace::Amount => text.split_whitespace().collect::<Vec<_>>().join(" "),
+        Whitespace::All => text.chars().filter(|c| !c.is_whitespace()).collect(),
+    };
+    if options.ignore_case {
+        text = text.to_lowercase();
+    }
+    // The ending comes after a separator the aligner's similarity ignores.
+    if !options.ignore_eol {
+        text.push('\u{1}');
+        text.push_str(&format!("{ending:?}"));
+    }
+    text
 }
 
 pub fn compare_with(texts: &[String], options: &Options) -> FileComparison {
-    let ignore_blank = options.ignore_blank;
-    if texts.len() < 2 {
-        return FileComparison::default();
+    let cancel = align::Cancel::new(
+        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        Some(std::time::Instant::now() + std::time::Duration::from_secs(10)),
+    );
+    compare_cancellable(texts, options, &cancel).unwrap_or_default()
+}
+
+/// Like [`compare_with`], but stops early (returning `None`) when `cancel` is cancelled.
+pub fn compare_cancellable(
+    texts: &[String],
+    options: &Options,
+    cancel: &align::Cancel,
+) -> Option<FileComparison> {
+    let panes = texts.len();
+    if panes < 2 {
+        return Some(FileComparison::default());
     }
+    let mode = options.mode.clamped(panes);
     let parsed: Vec<Vec<(&str, Ending)>> = texts.iter().map(|t| split_with_endings(t)).collect();
-    let contents: Vec<Vec<String>> = parsed
+    let contents: Vec<Vec<&str>> = parsed
         .iter()
-        .map(|l| l.iter().map(|(c, _)| (*c).to_owned()).collect())
+        .map(|l| l.iter().map(|(c, _)| *c).collect())
         .collect();
-    // What is compared: the content, plus the ending unless line endings are ignored.
+    let filters: Vec<regex::Regex> = options
+        .filters
+        .iter()
+        .filter_map(|f| regex::Regex::new(f).ok())
+        .collect();
     let keys: Vec<Vec<String>> = parsed
         .iter()
         .map(|l| {
             l.iter()
-                .map(|(c, e)| match options.ignore_eol {
-                    true => (*c).to_owned(),
-                    false => format!("{c}\u{1}{e:?}"),
-                })
+                .map(|(c, e)| normalise(c, *e, options, &filters))
                 .collect()
         })
         .collect();
@@ -409,204 +576,133 @@ pub fn compare_with(texts: &[String], options: &Options) -> FileComparison {
                 .collect()
         })
         .collect();
-    let pairs: Vec<Vec<PairRow>> = (0..texts.len())
-        .map(|p| align_pair(&keys[0], &keys[p]))
-        .collect();
-    let base_len = keys[0].len();
-    // Per pane: pair rows grouped by base anchor, and the next real line boundary at each anchor (linear, not a scan per anchor).
-    let buckets: Vec<Vec<Vec<&PairRow>>> = pairs
+    let alignment = align::align(&keys, &mode.order(panes), cancel)?;
+    let key_at =
+        |pane: usize, row: &align::Row| row.lines[pane].map(|i| keys[pane][i as usize].as_str());
+    let blank = |pane: usize, row: &align::Row| {
+        row.lines[pane].is_none_or(|i| contents[pane][i as usize].trim().is_empty())
+    };
+    let differ = |a: usize, b: usize, row: &align::Row| {
+        key_at(a, row) != key_at(b, row)
+            && !(options.ignore_blank && blank(a, row) && blank(b, row))
+    };
+    let pairs = mode.pairs(panes);
+    let mut differing: Vec<bool> = alignment
+        .rows
         .iter()
-        .map(|pair| {
-            let mut buckets = vec![Vec::new(); base_len + 1];
-            for row in pair {
-                let anchor = row
-                    .base
-                    .as_ref()
-                    .map(|(line, _)| *line)
-                    .unwrap_or(row.cells[0].range.0);
-                if anchor <= base_len {
-                    buckets[anchor].push(row);
+        .map(|row| pairs.iter().any(|(a, b)| differ(*a, *b, row)))
+        .collect();
+    // Rows holding none of the compared panes' lines (other panes' extras in a pair comparison)
+    // belong to a hunk only when it continues on both sides of them.
+    if let CompareMode::Pair(a, b) = mode {
+        let neutral = |row: &align::Row| row.lines[a].is_none() && row.lines[b].is_none();
+        let mut previous: Option<bool> = None;
+        let mut pending: Vec<usize> = Vec::new();
+        for (index, row) in alignment.rows.iter().enumerate() {
+            if neutral(row) {
+                pending.push(index);
+                continue;
+            }
+            if previous == Some(true) && differing[index] {
+                for held in pending.drain(..) {
+                    differing[held] = true;
                 }
             }
-            buckets
-        })
-        .collect();
-    let boundaries: Vec<Vec<usize>> = pairs
-        .iter()
-        .enumerate()
-        .map(|(pane, pair)| {
-            let based: Vec<(usize, usize)> = pair
-                .iter()
-                .filter_map(|row| {
-                    row.base
-                        .as_ref()
-                        .map(|(line, _)| (*line, row.cells[1].range.0))
-                })
-                .collect();
-            let mut k = 0;
-            (0..=base_len)
-                .map(|anchor| {
-                    while based.get(k).is_some_and(|b| b.0 < anchor) {
-                        k += 1;
-                    }
-                    based
-                        .get(k)
-                        .map(|b| b.1)
-                        .unwrap_or(lines[pane].len())
-                        .min(lines[pane].len())
-                })
-                .collect()
-        })
-        .collect();
-    let mut ordered: Vec<Vec<Option<PairCell>>> = Vec::new();
-    for anchor in 0..=base_len {
-        let mut insertions: Vec<Vec<Option<PairCell>>> = Vec::new();
-        let mut bases: Vec<Option<Option<PairCell>>> = Vec::new();
-        for pane in 0..pairs.len() {
-            let mut inserted = Vec::new();
-            let mut base = None;
-            for row in &buckets[pane][anchor] {
-                if row.base.is_some() {
-                    base = Some(row.cells.last().cloned());
-                } else {
-                    inserted.push(row.cells.last().cloned());
-                }
-            }
-            // Fill absent alignment cells with the next real line boundary.
-            while inserted.len() < insertions.iter().map(Vec::len).max().unwrap_or(0) {
-                let boundary = boundaries[pane][anchor];
-                inserted.push(Some(PairCell {
-                    text: None,
-                    range: (boundary, boundary),
-                }));
-            }
-            insertions.push(inserted);
-            bases.push(base);
-        }
-        let count = insertions.iter().map(Vec::len).max().unwrap_or(0);
-        for ordinal in 0..count {
-            let cells = (0..texts.len())
-                .map(|pane| {
-                    if let Some(cell) = insertions[pane].get(ordinal).cloned().flatten() {
-                        return Some(cell);
-                    }
-                    let boundary = if pane == 0 {
-                        anchor
-                    } else {
-                        boundaries[pane][anchor]
-                    };
-                    Some(PairCell {
-                        text: None,
-                        range: (boundary, boundary),
-                    })
-                })
-                .collect();
-            ordered.push(cells);
-        }
-        if bases.iter().any(Option::is_some) {
-            let cells = (0..texts.len())
-                .map(|pane| {
-                    if let Some(cell) = bases[pane].clone().flatten() {
-                        return Some(cell);
-                    }
-                    let boundary = if pane == 0 {
-                        anchor
-                    } else {
-                        boundaries[pane][anchor]
-                    };
-                    Some(PairCell {
-                        text: None,
-                        range: (boundary, boundary),
-                    })
-                })
-                .collect();
-            ordered.push(cells);
+            pending.clear();
+            previous = Some(differing[index]);
         }
     }
     let mut result = FileComparison {
-        original_lines: lines.clone(),
+        original_lines: lines,
         revision: REVISIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        mode,
         ..FileComparison::default()
     };
-    let mut active: Option<usize> = None;
-    for cells in ordered {
-        let line_of = |pane: usize| {
-            cells[pane]
-                .as_ref()
-                .and_then(|c| c.text.as_ref())
-                .map(|(l, _)| *l)
-        };
-        let base_key = line_of(0).map(|l| keys[0][l].as_str());
-        let base = line_of(0).map(|l| contents[0][l].as_str());
-        let blank = |text: Option<&str>| text.is_none_or(|t| t.trim().is_empty());
-        let changed = (1..texts.len()).any(|pane| {
-            let other_key = line_of(pane).map(|l| keys[pane][l].as_str());
-            let other = line_of(pane).map(|l| contents[pane][l].as_str());
-            base_key != other_key && !(ignore_blank && blank(base) && blank(other))
-        });
-        let change = if changed {
-            match active {
-                Some(index) => Some(index),
-                None => {
-                    result.changes.push(Change {
-                        row: result.rows.len(),
-                        ranges: vec![(usize::MAX, 0); texts.len()],
-                    });
-                    let index = result.changes.len() - 1;
-                    active = Some(index);
-                    Some(index)
-                }
+    let candidates: Vec<Vec<usize>> = (0..panes).map(|p| mode.candidates(p, panes)).collect();
+    // Lines of each pane seen so far: a hunk's range for a pane starts here, even when it is empty.
+    let mut seen = vec![0usize; panes];
+    let mut open: Option<usize> = None;
+    for (index, row) in alignment.rows.iter().enumerate() {
+        let change = if differing[index] {
+            if open.is_none() {
+                result.changes.push(Change {
+                    row: index,
+                    row_end: index,
+                    ranges: seen.iter().map(|s| (*s, *s)).collect(),
+                });
+                open = Some(result.changes.len() - 1);
             }
+            open
         } else {
-            active = None;
+            open = None;
             None
         };
-        let mut row = Vec::new();
-        for (pane, cell) in cells.iter().enumerate() {
-            let Some(cell) = cell else {
-                continue;
-            };
-            if let Some(change) = change {
-                let range = &mut result.changes[change].ranges[pane];
-                *range = if range.0 == usize::MAX {
-                    cell.range
-                } else {
-                    (range.0.min(cell.range.0), range.1.max(cell.range.1))
-                };
-            }
-            if let Some((line, _)) = &cell.text {
-                let text = &contents[pane][*line];
-                let same = base_key == Some(keys[pane][*line].as_str());
-                let state = if change.is_none() || same {
-                    CellState::Same
-                } else if base.is_none() {
-                    CellState::Added
-                } else {
-                    CellState::Modified
-                };
-                let spans = if change.is_some() && !same {
-                    word_spans(base.unwrap_or(""), text)
-                } else {
-                    Vec::new()
-                };
-                row.push(Cell {
-                    text: Some(text.clone()),
-                    line: Some(*line),
-                    state,
-                    spans,
-                });
-            } else {
-                row.push(Cell {
+        // Variant groups among the panes that have a line here.
+        let mut group_keys: Vec<&str> = Vec::new();
+        let groups: Vec<Option<u8>> = (0..panes)
+            .map(|p| {
+                key_at(p, row).map(|k| match group_keys.iter().position(|g| *g == k) {
+                    Some(i) => i as u8,
+                    None => {
+                        group_keys.push(k);
+                        (group_keys.len() - 1) as u8
+                    }
+                })
+            })
+            .collect();
+        let mut cells = Vec::with_capacity(panes);
+        for pane in 0..panes {
+            let group = groups[pane];
+            let Some(line) = row.lines[pane] else {
+                cells.push(Cell {
                     text: None,
                     line: None,
                     state: CellState::Missing,
                     spans: Vec::new(),
+                    group,
                 });
+                continue;
+            };
+            let text = contents[pane][line as usize];
+            let partner = change.and_then(|_| {
+                candidates[pane]
+                    .iter()
+                    .copied()
+                    .find(|q| differ(pane, *q, row))
+            });
+            let (state, spans) = match partner {
+                None => (CellState::Same, Vec::new()),
+                Some(q) => match row.lines[q] {
+                    None => (CellState::Added, Vec::new()),
+                    Some(other) => (
+                        CellState::Modified,
+                        word_spans(contents[q][other as usize], text),
+                    ),
+                },
+            };
+            cells.push(Cell {
+                text: Some(text.to_owned()),
+                line: Some(line as usize),
+                state,
+                spans,
+                group,
+            });
+        }
+        for pane in 0..panes {
+            if row.lines[pane].is_some() {
+                seen[pane] += 1;
             }
         }
-        result.rows.push(DiffRow { cells: row, change });
+        if let Some(c) = change {
+            let hunk = &mut result.changes[c];
+            hunk.row_end = index + 1;
+            for pane in 0..panes {
+                hunk.ranges[pane].1 = seen[pane];
+            }
+        }
+        result.rows.push(DiffRow { cells, change });
     }
-    result
+    Some(result)
 }
 
 fn word_spans(a: &str, b: &str) -> Vec<(usize, usize)> {

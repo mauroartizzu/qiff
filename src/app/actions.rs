@@ -360,10 +360,7 @@ impl QiffApp {
     /// Recompute the comparison now, on this thread, so the next block action sees current ranges.
     /// The background job still runs after typing; this is for one-shot edits like block copies.
     pub(crate) fn refresh_comparison(&mut self) {
-        let options = diff::Options {
-            ignore_blank: self.workspace().ignore_blank,
-            ignore_eol: self.workspace().ignore_eol,
-        };
+        let options = self.workspace().options.clone();
         let workspace = self.workspace_mut();
         let View::Files { panes, comparison } = &mut workspace.view else {
             return;

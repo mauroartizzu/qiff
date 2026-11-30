@@ -25,6 +25,7 @@ rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "a
 encoding_rs = "0.8"
 sha2 = "0.11.0"
 tempfile = "3.27.0"
+regex = { version = "1", default-features = false, features = ["std", "perf", "unicode"] }
 
 [profile.release]
 strip = true

@@ -211,17 +211,17 @@ impl QiffApp {
                     {
                         self.workspace_mut().show_map = map;
                     }
-                    let mut ignore = self.workspace().ignore_blank;
+                    let mut ignore = self.workspace().options.ignore_blank;
                     if theme::toggle(ui, &mut ignore, "Ignore blank lines").changed() {
-                        self.workspace_mut().ignore_blank = ignore;
+                        self.workspace_mut().options.ignore_blank = ignore;
                         self.schedule();
                     }
-                    let mut ignore_eol = self.workspace().ignore_eol;
+                    let mut ignore_eol = self.workspace().options.ignore_eol;
                     if theme::toggle(ui, &mut ignore_eol, "Ignore line endings")
                         .on_hover_text("Treat LF, CRLF, CR and a missing final newline as equal")
                         .changed()
                     {
-                        self.workspace_mut().ignore_eol = ignore_eol;
+                        self.workspace_mut().options.ignore_eol = ignore_eol;
                         self.schedule();
                     }
                     let mut wrap = self.wrap;

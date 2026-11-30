@@ -189,8 +189,7 @@ pub struct Workspace {
     pub generation: u64,
     pub busy: bool,
     pub last_activity: f64,
-    pub ignore_blank: bool,
-    pub ignore_eol: bool,
+    pub options: crate::diff::Options,
     pub changes_only: bool,
     pub query: String,
     pub error: Option<String>,
@@ -241,8 +240,7 @@ impl Workspace {
             generation: 0,
             busy: false,
             last_activity: 0.0,
-            ignore_blank: false,
-            ignore_eol: false,
+            options: crate::diff::Options::default(),
             changes_only: false,
             query: String::new(),
             error: None,
@@ -470,15 +468,13 @@ impl Workspace {
                 id: self.id,
                 generation: self.generation,
                 kind: JobKind::Files(panes.iter().map(|p| p.text.clone()).collect()),
-                ignore_blank: self.ignore_blank,
-                ignore_eol: self.ignore_eol,
+                options: self.options.clone(),
             },
             View::Folders { roots, .. } => Job {
                 id: self.id,
                 generation: self.generation,
                 kind: JobKind::Folders(roots.clone(), self.hidden_dirs.clone()),
-                ignore_blank: self.ignore_blank,
-                ignore_eol: self.ignore_eol,
+                options: self.options.clone(),
             },
         };
         let _ = sender.send(job);
@@ -489,8 +485,7 @@ pub struct Job {
     pub id: u64,
     pub generation: u64,
     pub kind: JobKind,
-    pub ignore_blank: bool,
-    pub ignore_eol: bool,
+    pub options: crate::diff::Options,
 }
 pub enum JobKind {
     Files(Vec<String>),
@@ -533,8 +528,7 @@ pub fn from_paths(id: u64, paths: Vec<PathBuf>) -> Result<Workspace, String> {
             generation: 0,
             busy: true,
             last_activity: 0.0,
-            ignore_blank: false,
-            ignore_eol: false,
+            options: crate::diff::Options::default(),
             changes_only: false,
             query: String::new(),
             error: None,
@@ -574,8 +568,7 @@ pub fn from_paths(id: u64, paths: Vec<PathBuf>) -> Result<Workspace, String> {
         generation: 0,
         busy: true,
         last_activity: 0.0,
-        ignore_blank: false,
-        ignore_eol: false,
+        options: crate::diff::Options::default(),
         changes_only: false,
         query: String::new(),
         error: None,
@@ -601,8 +594,7 @@ pub fn reload_workspace(old: &Workspace) -> Result<Workspace, String> {
     let mut new = from_paths(old.id, old.paths())?;
     new.generation = old.generation;
     new.title = old.title.clone();
-    new.ignore_blank = old.ignore_blank;
-    new.ignore_eol = old.ignore_eol;
+    new.options = old.options.clone();
     new.changes_only = old.changes_only;
     new.query = old.query.clone();
     new.collapsed = old.collapsed.clone();
@@ -1105,8 +1097,8 @@ mod tests {
         std::fs::write(&b, "two\n").unwrap();
         let mut old = from_paths(7, vec![a.clone(), b.clone()]).unwrap();
         old.generation = 41;
-        old.ignore_blank = true;
-        old.ignore_eol = true;
+        old.options.ignore_blank = true;
+        old.options.ignore_eol = true;
         old.show_map = false;
         old.selected_change = Some(2);
         if let View::Files { panes, .. } = &mut old.view {
@@ -1123,7 +1115,7 @@ mod tests {
         std::fs::write(&b, "two\n").unwrap();
         std::fs::write(&a, "changed on disk\n").unwrap();
         let mut fresh = reload_workspace(&old).unwrap();
-        assert!(fresh.ignore_blank && fresh.ignore_eol && !fresh.show_map);
+        assert!(fresh.options.ignore_blank && fresh.options.ignore_eol && !fresh.show_map);
         assert_eq!(fresh.selected_change, Some(2));
         assert_eq!(fresh.generation, 41);
         assert_eq!(

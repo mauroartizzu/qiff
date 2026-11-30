@@ -164,7 +164,8 @@ impl<'a> Context<'a> {
     /// Sorted distinct tokens of a line: words and single punctuation marks.
     fn tokens_of(&mut self, id: u32) -> &[u32] {
         if self.tokens[id as usize].is_none() {
-            let text = self.texts[id as usize];
+            // Anything after \u{1} (the line ending) is for exact matching only, not similarity.
+            let text = self.texts[id as usize].split('\u{1}').next().unwrap_or("");
             let mut found: Vec<u32> = Vec::new();
             let mut start = None;
             let mut push = |token: &'a str, ids: &mut HashMap<&'a str, u32>| {
