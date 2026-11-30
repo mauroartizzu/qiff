@@ -44,7 +44,6 @@ proptest! {
 
     /// I1: every pane's lines appear in the rows exactly once, in order.
     #[test]
-    #[ignore = "B01: align_pair trusts stale indices from similar"]
     fn i1_rows_cover_every_line_in_order(texts in texts()) {
         let c = compare(&texts, false);
         for (pane, text) in texts.iter().enumerate() {

@@ -15,3 +15,9 @@ Plan: `QIFF_PLAN.md` (kept local, not committed). Baseline: `06d2729` (v0.2.5).
 Known issues found while working:
 - `rust-version = "1.85"` in `Cargo.toml` is already wrong: `image`, the `icu_*` crates, `uuid` and `zbus` need 1.87-1.89. CI only tests `stable`.
 - `Cargo.toml` has a redundant `homepage` (cargo warning).
+
+## Phase 1: bugs (branch `fix/p1-integrity`)
+
+| Item | Status | Commit | Test | Notes |
+|---|---|---|---|---|
+| B01 | done | see log | `rows_keep_each_panes_lines_in_order`, `i1_rows_cover_every_line_in_order` | Cursors replace similar's op indices. |

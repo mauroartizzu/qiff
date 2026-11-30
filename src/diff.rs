@@ -169,14 +169,17 @@ fn align_pair(base: &[String], other: &[String], ignore_blank: bool) -> Vec<Pair
     let base_boundary = |index: usize| base_indices.get(index).copied().unwrap_or(base.len());
     let other_boundary = |index: usize| other_indices.get(index).copied().unwrap_or(other.len());
     let mut pairs = Vec::new();
+    // Positions come from running cursors, not from each op's own indices: `similar` can report
+    // stale positions on Delete/Insert ops (B01).
+    let (mut old_index, mut new_index) = (0, 0);
     for operation in TextDiff::from_slices(&base_lines, &other_lines).ops() {
         use similar::DiffOp;
+        let (this_old, this_new) = (old_index, new_index);
+        old_index += operation.old_range().len();
+        new_index += operation.new_range().len();
+        let (old_index, new_index) = (this_old, this_new);
         match *operation {
-            DiffOp::Equal {
-                old_index,
-                new_index,
-                len,
-            } => {
+            DiffOp::Equal { len, .. } => {
                 for offset in 0..len {
                     let a = base_indices[old_index + offset];
                     let b = other_indices[new_index + offset];
@@ -196,11 +199,7 @@ fn align_pair(base: &[String], other: &[String], ignore_blank: bool) -> Vec<Pair
                     });
                 }
             }
-            DiffOp::Delete {
-                old_index,
-                new_index,
-                old_len,
-            } => {
+            DiffOp::Delete { old_len, .. } => {
                 let destination = other_boundary(new_index);
                 for offset in 0..old_len {
                     let a = base_indices[old_index + offset];
@@ -220,11 +219,7 @@ fn align_pair(base: &[String], other: &[String], ignore_blank: bool) -> Vec<Pair
                     });
                 }
             }
-            DiffOp::Insert {
-                old_index,
-                new_index,
-                new_len,
-            } => {
+            DiffOp::Insert { new_len, .. } => {
                 let anchor = base_boundary(old_index);
                 for offset in 0..new_len {
                     let b = other_indices[new_index + offset];
@@ -244,10 +239,7 @@ fn align_pair(base: &[String], other: &[String], ignore_blank: bool) -> Vec<Pair
                 }
             }
             DiffOp::Replace {
-                old_index,
-                new_index,
-                old_len,
-                new_len,
+                old_len, new_len, ..
             } => {
                 let old_end = base_boundary(old_index + old_len);
                 let new_end = other_boundary(new_index + new_len);
@@ -885,6 +877,13 @@ mod tests {
         fs::write(root.join("utf-b"), utf_right).unwrap();
         assert!(files_same(&root.join("utf-a"), &root.join("utf-b"), true).unwrap());
         fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn rows_keep_each_panes_lines_in_order() {
+        // B01: `similar` reported stale positions here and pane B's rows came out as [1, 0].
+        let c = compare(&["a\n\n".into(), "\n\n".into()], false);
+        let order: Vec<usize> = c.rows.iter().filter_map(|r| r.cells[1].line).collect();
+        assert_eq!(order, [0, 1]);
     }
     #[test]
     fn empty_and_single_inputs_are_safe() {
