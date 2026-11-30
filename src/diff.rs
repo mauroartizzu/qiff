@@ -576,7 +576,9 @@ pub fn compare_cancellable(
                 .collect()
         })
         .collect();
-    let alignment = align::align(&keys, &mode.order(panes), cancel)?;
+    // A pair comparison must equal a plain two-file diff, so it skips the refinement pass.
+    let refine = !matches!(mode, CompareMode::Pair(..));
+    let alignment = align::align(&keys, &mode.order(panes), refine, cancel)?;
     let key_at =
         |pane: usize, row: &align::Row| row.lines[pane].map(|i| keys[pane][i as usize].as_str());
     let blank = |pane: usize, row: &align::Row| {

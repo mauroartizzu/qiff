@@ -68,9 +68,15 @@ const SIMILAR_SCORE: i32 = 2;
 const REFINE_LINES: usize = 60_000;
 
 /// Aligns the panes. `keys[p][i]` is the (already normalised) text of line `i` of pane `p`;
-/// `order` is the sequence in which panes join the profile (it must list every pane once).
+/// `order` is the sequence in which panes join the profile (it must list every pane once); `refine`
+/// adds the realign-each-pane pass for three or more panes.
 /// Returns `None` only when cancelled.
-pub fn align(keys: &[Vec<String>], order: &[usize], cancel: &Cancel) -> Option<Alignment> {
+pub fn align(
+    keys: &[Vec<String>],
+    order: &[usize],
+    refine: bool,
+    cancel: &Cancel,
+) -> Option<Alignment> {
     let panes = keys.len();
     let mut ctx = Context::new(keys);
     let first = *order.first()?;
@@ -91,7 +97,9 @@ pub fn align(keys: &[Vec<String>], order: &[usize], cancel: &Cancel) -> Option<A
         rows = ctx.add_pane(rows, pane, cancel);
     }
     let total: usize = keys.iter().map(Vec::len).sum();
-    if panes >= 3 && total <= REFINE_LINES {
+    // Refinement may change how the first panes line up with each other, so a pair comparison,
+    // which must equal a plain two-file diff, skips it.
+    if refine && panes >= 3 && total <= REFINE_LINES {
         for &pane in order {
             if cancel.cancelled() {
                 return None;
@@ -570,7 +578,7 @@ mod tests {
     fn run(panes: &[&str]) -> (Vec<Vec<String>>, Alignment) {
         let k = keys(panes);
         let order: Vec<usize> = (0..k.len()).collect();
-        let a = align(&k, &order, &Cancel::none()).unwrap();
+        let a = align(&k, &order, true, &Cancel::none()).unwrap();
         (k, a)
     }
 
@@ -644,7 +652,7 @@ mod tests {
         ];
         let k = keys(&panes);
         for order in [[0, 1, 2, 3], [3, 2, 1, 0], [2, 0, 3, 1], [1, 3, 0, 2]] {
-            let a = align(&k, &order, &Cancel::none()).unwrap();
+            let a = align(&k, &order, true, &Cancel::none()).unwrap();
             let rows = show(&k, &a);
             let row_of =
                 |pane: usize, text: &str| rows.iter().position(|r| r[pane] == text).unwrap();
@@ -678,9 +686,9 @@ mod tests {
     fn cancelling_stops_and_a_passed_deadline_still_gives_a_valid_alignment() {
         let k = keys(&["a / b / c", "a / c / b"]);
         let flag = Arc::new(AtomicBool::new(true));
-        assert!(align(&k, &[0, 1], &Cancel::new(flag, None)).is_none());
+        assert!(align(&k, &[0, 1], true, &Cancel::new(flag, None)).is_none());
         let late = Cancel::new(Arc::new(AtomicBool::new(false)), Some(Instant::now()));
-        let a = align(&k, &[0, 1], &late).unwrap();
+        let a = align(&k, &[0, 1], true, &late).unwrap();
         for p in 0..2 {
             let seen: Vec<u32> = a.rows.iter().filter_map(|r| r.lines[p]).collect();
             assert_eq!(seen, vec![0, 1, 2]);
@@ -693,7 +701,7 @@ mod tests {
             |tag: &str| -> Vec<String> { (0..20_000).map(|i| format!("{tag} line {i}")).collect() };
         let k = vec![make("left"), make("right")];
         let start = Instant::now();
-        let a = align(&k, &[0, 1], &Cancel::none()).unwrap();
+        let a = align(&k, &[0, 1], true, &Cancel::none()).unwrap();
         assert!(start.elapsed().as_secs_f32() < 5.0, "{:?}", start.elapsed());
         for p in 0..2 {
             let seen: Vec<u32> = a.rows.iter().filter_map(|r| r.lines[p]).collect();

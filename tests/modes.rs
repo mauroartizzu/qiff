@@ -190,6 +190,42 @@ fn ignore_options_make_lines_equal_and_say_so() {
     assert!(!compare_with(&two("x\n", "x\n"), &bad).rows.is_empty());
 }
 
+/// Found by the I3 property after Phase 2 was merged: refinement of the other panes used to change
+/// how the compared pair lined up, so copying hunks oscillated and never converged.
+#[test]
+fn pair_mode_ignores_other_panes_when_aligning_the_pair() {
+    let texts: Vec<String> = [
+        "c\n",
+        "a b\na b\na b\n",
+        "a\na b\na b\nc\nb\n",
+        "a b\nb\nb\n",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let (s, d) = (1, 3);
+    let pair = compare_with(&texts, &with_mode(CompareMode::Pair(s, d)));
+    let plain = compare_with(&[texts[s].clone(), texts[d].clone()], &Options::default());
+    let ranges =
+        |c: &FileComparison, a: usize, b: usize| -> Vec<((usize, usize), (usize, usize))> {
+            c.changes
+                .iter()
+                .map(|h| (h.ranges[a], h.ranges[b]))
+                .collect()
+        };
+    assert_eq!(ranges(&pair, s, d), ranges(&plain, 0, 1));
+    let mut current = texts.clone();
+    for _ in 0..8 {
+        let c = compare_with(&current, &with_mode(CompareMode::Pair(s, d)));
+        let Some(i) = (0..c.changes.len()).find(|i| lines_of(&c, s, *i) != lines_of(&c, d, *i))
+        else {
+            break;
+        };
+        current[d] = c.replace_block(&current[d], d, i, s);
+    }
+    assert_eq!(current[d], texts[s]);
+}
+
 const LINES: [&str; 5] = ["a", "b", "c", "", "a b"];
 
 fn text() -> impl Strategy<Value = String> {
