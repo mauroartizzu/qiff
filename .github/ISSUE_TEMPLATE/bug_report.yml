@@ -1,0 +1,37 @@
+name: Bug report
+description: Something in qiff doesn't work as expected
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what happened instead. Screenshots help.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: The command you ran (e.g. `qiff a.txt b.txt c.txt`) and, if possible, small input files.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: qiff version
+      description: Output of `qiff --version`
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options: [Linux (Wayland), Linux (X11), Windows, macOS]
+    validations:
+      required: true
+  - type: input
+    id: install
+    attributes:
+      label: How did you install it?
+      placeholder: .deb / tar.gz + install.sh / cargo install / built from source

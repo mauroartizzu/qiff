@@ -1,0 +1,19 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Qiff
+GenericName=File and Folder Comparison
+Comment=Compare up to four files or folders side by side
+Exec=qiff %U
+Icon=qiff
+Terminal=false
+Categories=Development;Utility;FileTools;
+Keywords=diff;compare;comparison;merge;file;folder;
+MimeType=text/plain;inode/directory;
+StartupNotify=true
+StartupWMClass=qiff
+Actions=NewComparison;
+
+[Desktop Action NewComparison]
+Name=New Comparison
+Exec=qiff
