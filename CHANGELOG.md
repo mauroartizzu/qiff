@@ -14,6 +14,9 @@ The release workflow publishes the section matching the pushed tag as the GitHub
 - The 16 MB limit is checked before a file is read, and UTF-16 files are no longer rejected as binary. (B22)
 - Saving is safer: Save and Save all write only panes with edits; a file changed (or removed) by another program since it was opened is not overwritten without asking; files are written to a temporary file and renamed, so a failed save leaves the original intact; permissions are kept and symlinks are written through; read-only files give a clear error. (B04)
 - Save As no longer renames the pane before the write succeeds. (B09)
+- Ctrl+Shift+S (Save as) no longer also triggers Save and overwrites the original: shortcuts match their modifiers exactly. (B05)
+- On macOS the shortcuts use ⌘ instead of Ctrl. (B16)
+- Undo and redo keep working inside the Find box, and shortcuts do nothing while a question dialog is open. (B17)
 
 ### Changed
 - Internal: CI checks `cargo fmt` and `clippy -D warnings`; the UI code is split into real modules (`app/`, `ui/`); byte-exact test fixtures and property tests for the comparison engine. No behaviour change.

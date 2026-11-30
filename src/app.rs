@@ -278,7 +278,7 @@ mod ui_tests {
         frame(
             &mut app,
             &ctx,
-            vec![key(egui::Key::Z, egui::Modifiers::CTRL)],
+            vec![key(egui::Key::Z, egui::Modifiers::COMMAND)],
         );
         assert_eq!(
             pane_text(&app, 0),
@@ -290,7 +290,7 @@ mod ui_tests {
             &ctx,
             vec![key(
                 egui::Key::Z,
-                egui::Modifiers::CTRL | egui::Modifiers::SHIFT,
+                egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
             )],
         );
         assert!(
@@ -300,12 +300,12 @@ mod ui_tests {
         frame(
             &mut app,
             &ctx,
-            vec![key(egui::Key::Z, egui::Modifiers::CTRL)],
+            vec![key(egui::Key::Z, egui::Modifiers::COMMAND)],
         );
         frame(
             &mut app,
             &ctx,
-            vec![key(egui::Key::Z, egui::Modifiers::CTRL)],
+            vec![key(egui::Key::Z, egui::Modifiers::COMMAND)],
         );
         let after: Vec<String> = (0..4).map(|p| pane_text(&app, p)).collect();
         assert_eq!(

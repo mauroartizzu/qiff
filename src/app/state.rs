@@ -16,7 +16,7 @@ pub(crate) enum Nav {
     Compare,
     Saved,
 }
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Action {
     NewComparison,
     Save,
@@ -76,6 +76,8 @@ pub struct QiffApp {
     pub(crate) pending: Option<Pending>,
     /// Set once the user chose to quit without saving, so the next close request goes through.
     pub(crate) quit_confirmed: bool,
+    /// A pane editor had keyboard focus in the last frame.
+    pub(crate) editor_focused: bool,
     /// A save was refused because the file changed on disk; waiting for the user's answer.
     pub(crate) conflict: Option<Conflict>,
 }
@@ -151,6 +153,7 @@ impl QiffApp {
             copied: None,
             pending: None,
             quit_confirmed: false,
+            editor_focused: false,
             conflict: None,
         };
         if let Some(paths) = initial {

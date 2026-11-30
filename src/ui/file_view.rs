@@ -259,6 +259,7 @@ impl QiffApp {
                     }
                     if out.focused {
                         clicked.get_or_insert((pane, None));
+                        self.editor_focused = true;
                     }
                     edited_any |= out.edited;
                     if out.edited {

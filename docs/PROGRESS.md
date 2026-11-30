@@ -27,3 +27,6 @@ Known issues found while working:
 | B22 | done | see log | `oversize_files_are_refused_and_utf16_is_not_binary` | Metadata size check first; BOM check before the NUL scan. The UTF-16 half landed with B03. |
 | B04 | done | see log | `tests/saving.rs` (unmodified, conflict, touch, read-only, permissions + symlink, failed write) | Dialog offers Overwrite / Cancel. Deferred: *Compare with disk* and *Reload* buttons, `.orig` backup (needs the Phase 3 preferences), file watching ("Changed on disk" banner). Hard links and ownership are not preserved (`ponytail:` note in `write_atomic`). |
 | B09 | done | same commit as B04 | `save_as_changes_the_pane_only_when_the_write_succeeds` | `save_pane_as` updates path and label only after the write. The tab title is not derived from the pane label. |
+| B05 | done | see log | `every_binding_triggers_only_its_own_command`, `save_as_does_not_also_save_and_redo_does_not_also_undo` | One declarative table in `app/shortcuts.rs` with exact modifier matching. |
+| B16 | done | same commit as B05 | table uses `Modifiers::COMMAND` | Not verifiable on a Mac in CI; the UI test now sends `COMMAND`. |
+| B17 | done | same commit as B05 | `undo_and_redo_are_left_to_other_text_fields` | Dialog modality covers the unsaved-changes and changed-on-disk dialogs. Find, Preferences and Shortcuts windows are not modal. |

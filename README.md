@@ -93,7 +93,7 @@ All inputs must be the same kind (all files or all folders). Text files up to 16
 
 ### Keyboard shortcuts
 
-| Keys | Action |
+| Keys (⌘ replaces Ctrl on macOS) | Action |
 |---|---|
 | Alt + Up / Down, F3 / Shift + F3 | Previous / next change |
 | Alt + Left / Right | Copy the selected change from the focused pane to its neighbour |
