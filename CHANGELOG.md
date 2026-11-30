@@ -22,6 +22,7 @@ The release workflow publishes the section matching the pushed tag as the GitHub
 - Folder comparison: a file and a folder with the same name show *Type mismatch* instead of "Same"; the status column says which inputs agree ("D differs", "Two variants: A B | C D", "Only in C"); a plain file named `target` or `node_modules` is no longer skipped (only folders are hidden, the list is editable under *Hidden folders* and the count is shown); symbolic links are listed, never followed; one unreadable entry no longer aborts the scan, it is counted instead. (B11, B12, B13, B14)
 - Windows: `--help`, `--version` and `--update` print to the terminal they were started from. (B15; not yet run on Windows, it compiles for it)
 - Linux: opening one or more files from a file manager works; a single file opens the start screen with it chosen. (B18)
+- `qiff --update` checks the download against the release's `SHA256SUMS.txt` before installing anything, and works in a private temporary folder with an unpredictable name. (B21)
 
 ### Changed
 - Internal: CI checks `cargo fmt` and `clippy -D warnings`; the UI code is split into real modules (`app/`, `ui/`); byte-exact test fixtures and property tests for the comparison engine. No behaviour change.

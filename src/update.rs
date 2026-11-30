@@ -1,6 +1,7 @@
 //! `qiff --update`: replace this binary with the latest GitHub release.
 //! The only network access qiff ever makes, and only when the user runs it.
 //! Uses the system `curl` and `tar` (both ship with Linux, macOS and Windows 10+).
+use sha2::{Digest, Sha256};
 use std::{fs, path::Path, process::Command};
 
 const REPO: &str = "https://github.com/mauroartizzu/qiff";
@@ -82,9 +83,12 @@ pub fn update() -> Result<String, String> {
         .parent()
         .ok_or("Couldn't locate the qiff install folder")?;
     let _ = fs::remove_file(exe.with_extension("old")); // left behind by a previous Windows update
-    let work = std::env::temp_dir().join(format!("qiff-update-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&work);
-    fs::create_dir_all(&work).map_err(|e| format!("Couldn't create {}: {e}", work.display()))?;
+                                                        // A private folder with an unpredictable name (mode 0700), removed when it goes out of scope.
+    let temporary = tempfile::Builder::new()
+        .prefix("qiff-update-")
+        .tempdir()
+        .map_err(|e| format!("Couldn't create a temporary folder: {e}"))?;
+    let work = temporary.path().to_path_buf();
     let result = (|| {
         let archive = work.join(format!(
             "qiff-{target}.{}",
@@ -100,6 +104,16 @@ pub fn update() -> Result<String, String> {
             .arg("-o")
             .arg(&archive)
             .arg(&url))?;
+        let name = archive.file_name().unwrap().to_string_lossy().into_owned();
+        let sums = work.join("SHA256SUMS.txt");
+        run(Command::new("curl")
+            .arg("-fsSL")
+            .arg("-o")
+            .arg(&sums)
+            .arg(format!("{REPO}/releases/download/v{latest}/SHA256SUMS.txt")))?;
+        let listed =
+            fs::read_to_string(&sums).map_err(|e| format!("Couldn't read SHA256SUMS.txt: {e}"))?;
+        verify(&archive, &listed, &name)?; // nothing is extracted or installed unless this passes
         run(Command::new("tar")
             .arg("-xf")
             .arg(&archive)
@@ -129,8 +143,29 @@ pub fn update() -> Result<String, String> {
             exe.display()
         ))
     })();
-    let _ = fs::remove_dir_all(&work);
+    drop(temporary);
     result
+}
+
+/// Checks `archive` against its line in a `sha256sum`-style list (`<hex>  <file name>`).
+fn verify(archive: &Path, sums: &str, name: &str) -> Result<(), String> {
+    let expected = sums
+        .lines()
+        .filter_map(|line| line.split_once(char::is_whitespace))
+        .find(|(_, file)| file.trim().trim_start_matches('*') == name)
+        .map(|(hash, _)| hash.trim().to_ascii_lowercase())
+        .ok_or_else(|| format!("SHA256SUMS.txt has no entry for {name}; not installing."))?;
+    let bytes = fs::read(archive).map_err(|e| format!("Couldn't read the download: {e}"))?;
+    let actual: String = Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    if actual != expected {
+        return Err(format!(
+            "The download does not match its checksum (expected {expected}, got {actual}); not installing."
+        ));
+    }
+    Ok(())
 }
 
 fn denied(dir: &Path, error: &std::io::Error) -> String {
@@ -139,6 +174,42 @@ fn denied(dir: &Path, error: &std::io::Error) -> String {
 
 #[cfg(test)]
 mod tests {
+    const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+    fn archive(contents: &str) -> std::path::PathBuf {
+        let path =
+            std::env::temp_dir().join(format!("qiff-verify-{}-{contents}", std::process::id()));
+        std::fs::write(&path, contents).unwrap();
+        path
+    }
+
+    #[test]
+    fn downloads_are_installed_only_when_the_checksum_matches() {
+        // B21
+        let file = archive("abc");
+        let sums = format!("{ABC}  qiff-x.tar.gz\n{}  other.zip\n", "0".repeat(64));
+        assert!(super::verify(&file, &sums, "qiff-x.tar.gz").is_ok());
+        assert!(super::verify(
+            &file,
+            &sums
+                .to_uppercase()
+                .replace("QIFF-X.TAR.GZ", "qiff-x.tar.gz"),
+            "qiff-x.tar.gz"
+        )
+        .is_ok());
+        assert!(
+            super::verify(&file, &format!("{ABC} *qiff-x.tar.gz"), "qiff-x.tar.gz").is_ok(),
+            "binary-mode marker"
+        );
+        let wrong = super::verify(&file, &sums, "other.zip").unwrap_err();
+        assert!(wrong.contains("does not match"), "{wrong}");
+        let missing = super::verify(&file, &sums, "qiff-y.tar.gz").unwrap_err();
+        assert!(missing.contains("no entry"), "{missing}");
+        assert!(super::verify(&file, "", "qiff-x.tar.gz").is_err());
+        assert!(super::verify(&file, "not a checksum list", "qiff-x.tar.gz").is_err());
+        std::fs::remove_file(file).unwrap();
+    }
+
     #[test]
     fn versions_compare_numerically() {
         assert!(super::newer("0.10.0", "0.9.9"));
