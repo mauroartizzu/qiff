@@ -6,6 +6,9 @@ The release workflow publishes the section matching the pushed tag as the GitHub
 
 ## [Unreleased]
 
+### Added
+- Close button on each tab (also middle-click and Ctrl+W). Unsaved edits need a second close; closing the last tab opens the start screen.
+
 ## [0.2.0] - 2026-11-30
 
 ### Added

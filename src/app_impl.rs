@@ -207,18 +207,29 @@ impl QiffApp {
         let files = self.workspace().kind() == InputKind::Files;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            let mut select = None;
+            let (mut select, mut close) = (None, None);
             for (index, workspace) in self.workspaces.iter().enumerate() {
                 let selected = index == self.active;
-                let response = egui::Frame::new().fill(if selected { raised() } else { Color32::TRANSPARENT }).corner_radius(6.0).inner_margin(egui::Margin::symmetric(9, 4)).show(ui, |ui| {
+                let tab = egui::Frame::new().fill(if selected { raised() } else { Color32::TRANSPARENT }).corner_radius(6.0).inner_margin(egui::Margin::symmetric(9, 4)).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         icons::add(ui, if workspace.kind() == InputKind::Files { Icon::Compare } else { Icon::Folder }, 15.0, if selected { ACCENT } else { muted() });
                         ui.add(egui::Label::new(RichText::new(&workspace.title).size(12.0).color(if selected { text() } else { muted() })).selectable(false).truncate());
-                    });
-                }).response.interact(Sense::click());
-                if response.clicked() { select = Some(index); }
+                        let (x, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                        x
+                    }).inner
+                });
+                let close_rect = tab.inner;
+                let response = tab.response.interact(Sense::click());
+                // The tab's own click sense sits on top, so hit-test the × by pointer position.
+                let over_close = ui.rect_contains_pointer(close_rect);
+                if over_close { ui.painter().rect_filled(close_rect, 4.0, border()); }
+                icons::paint(ui, Icon::Difference, close_rect.shrink(3.0), if over_close { text() } else { muted() });
+                let response = if over_close { response.on_hover_text("Close - Ctrl+W") } else { response };
+                if response.clicked() { if over_close { close = Some(index); } else { select = Some(index); } }
+                if response.middle_clicked() { close = Some(index); }
             }
             if let Some(index) = select { self.active = index; }
+            if let Some(index) = close { self.close_workspace(index); }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let ctx = ui.ctx().clone();
                 if icons::button(ui, Icon::Plus, "New comparison - Ctrl+N").clicked() { self.nav = Nav::Workspaces; }

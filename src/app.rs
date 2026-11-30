@@ -32,6 +32,8 @@ pub struct QiffApp {
     find_text: String,
     message: Option<(String, Instant)>,
     copied: Option<Instant>,
+    /// Workspace id whose close was refused once because of unsaved edits; closing it again discards them.
+    confirm_close: Option<u64>,
 }
 
 impl QiffApp {
@@ -56,7 +58,7 @@ impl QiffApp {
             draft: Draft { kind: InputKind::Files, paths: Vec::new() }, jobs: job_tx, results: result_rx,
              frames: 0, started: Instant::now(), captured: false, screenshot, preferences: false,
             shortcuts: false, light, wrap: false, find_open: false,
-            find_text: String::new(), message: None, copied: None,
+            find_text: String::new(), message: None, copied: None, confirm_close: None,
         };
         if let Some(paths) = initial {
             match model::from_paths(1, paths) {
@@ -160,11 +162,27 @@ impl QiffApp {
             }
             Action::NextPane => { let n = self.workspace().pane_count(); let current = self.workspace().focused_pane; self.workspace_mut().focused_pane = (current + 1) % n; }
             Action::PrevPane => { let n = self.workspace().pane_count(); let current = self.workspace().focused_pane; self.workspace_mut().focused_pane = (current + n - 1) % n; }
-            Action::Close => {
-                if self.workspaces.len() > 1 { self.workspaces.remove(self.active); self.active = self.active.min(self.workspaces.len() - 1); }
-                else { ctx.send_viewport_cmd(egui::ViewportCommand::Close); }
-            }
+            Action::Close => { let _ = ctx; self.close_workspace(self.active); }
         }
+    }
+
+    /// Close a tab. Unsaved edits need a second close; closing the last tab opens the start screen.
+    fn close_workspace(&mut self, index: usize) {
+        let Some(workspace) = self.workspaces.get(index) else { return; };
+        let unsaved = matches!(&workspace.view, View::Files { panes, .. } if panes.iter().any(|p| p.modified() && p.path.is_some()));
+        if unsaved && self.confirm_close != Some(workspace.id) {
+            self.confirm_close = Some(workspace.id);
+            self.toast(format!("{} has unsaved changes. Save, or close it again to discard them.", workspace.title));
+            return;
+        }
+        self.confirm_close = None;
+        self.workspaces.remove(index);
+        if self.workspaces.is_empty() {
+            self.workspaces.push(Workspace::demo(self.next_id));
+            self.next_id += 1;
+            self.nav = Nav::Workspaces;
+        }
+        if self.active > index || self.active >= self.workspaces.len() { self.active = self.active.saturating_sub(1); }
     }
 
     fn handle_save_result(&mut self, result: Result<(), String>) {
@@ -311,6 +329,24 @@ mod ui_tests {
     fn pane_text(app: &QiffApp, pane: usize) -> String {
         let View::Files { panes, .. } = &app.workspace().view else { panic!("files") };
         panes[pane].text.clone()
+    }
+
+    #[test]
+    fn closing_tabs_guards_unsaved_edits() {
+        let ctx = egui::Context::default();
+        let mut app = QiffApp::new(&ctx, None, false);
+        app.workspaces.push(Workspace::demo(7));
+        app.workspaces.push(Workspace::demo(8));
+        app.active = 2;
+        app.close_workspace(0);
+        assert_eq!((app.workspaces.len(), app.active, app.workspace().id), (2, 1, 8), "closing a tab before the active one keeps it active");
+        if let View::Files { panes, .. } = &mut app.workspaces[1].view { panes[0].path = Some(PathBuf::from("x.txt")); panes[0].text.push('!'); }
+        app.close_workspace(1);
+        assert_eq!(app.workspaces.len(), 2, "unsaved edits block the first close");
+        app.close_workspace(1);
+        app.close_workspace(0);
+        assert_eq!(app.workspaces.len(), 1, "closing the last tab leaves a fresh start screen");
+        assert!(app.nav == Nav::Workspaces);
     }
 
     /// Frame-time probe: `cargo test --release frame_time -- --ignored --nocapture`.
