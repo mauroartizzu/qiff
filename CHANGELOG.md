@@ -6,6 +6,9 @@ The release workflow publishes the section matching the pushed tag as the GitHub
 
 ## [Unreleased]
 
+### Fixed
+- Ctrl+Z works while a pane's editor has focus. Block actions and typing share one undo history (typing grouped by pauses), with redo on Ctrl+Shift+Z / Ctrl+Y and a Redo button.
+
 ## [0.2.3] - 2026-11-30
 
 ### Added

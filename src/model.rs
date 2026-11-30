@@ -10,6 +10,8 @@ pub struct Pane {
     pub label: String,
     pub text: String,
     pub saved: String,
+    /// Text at the last undo point; typing bursts are recorded from here.
+    pub checkpoint: String,
 }
 impl Pane {
     pub fn modified(&self) -> bool { self.text != self.saved }
@@ -39,8 +41,11 @@ pub struct Workspace {
     pub error: Option<String>,
     /// Folder view: relative paths of collapsed directories.
     pub collapsed: HashSet<String>,
-    /// Block copy / delete history: (pane, text before, description). Typing has the editor's own undo.
+    /// Undo history for block actions and typing: (pane, text before, description).
     pub undo: Vec<(usize, String, String)>,
+    pub redo: Vec<(usize, String, String)>,
+    /// Time and pane of the last keystroke, to group typing into undo steps.
+    pub last_edit: (f64, usize),
 }
 
 impl Workspace {
@@ -48,10 +53,10 @@ impl Workspace {
         let texts = demo_texts();
         let labels = ["Original", "Feature branch", "Review candidate", "Release build"];
         let panes: Vec<_> = texts.into_iter().zip(labels).map(|(text, label)| Pane {
-            path: None, label: label.into(), saved: text.clone(), text,
+            path: None, label: label.into(), saved: text.clone(), checkpoint: text.clone(), text,
         }).collect();
         let comparison = compare(&panes.iter().map(|p| p.text.clone()).collect::<Vec<_>>(), false);
-        Self { id, title: "settings.rs · 4 versions".into(), view: View::Files { panes, comparison }, selected_change: Some(0), selected_entry: None, scroll_to_change: false, focused_pane: 1, show_map: true, generation: 0, busy: false, last_activity: 0.0, ignore_blank: false, changes_only: false, query: String::new(), error: None, collapsed: HashSet::new(), undo: Vec::new() }
+        Self { id, title: "settings.rs · 4 versions".into(), view: View::Files { panes, comparison }, selected_change: Some(0), selected_entry: None, scroll_to_change: false, focused_pane: 1, show_map: true, generation: 0, busy: false, last_activity: 0.0, ignore_blank: false, changes_only: false, query: String::new(), error: None, collapsed: HashSet::new(), undo: Vec::new(), redo: Vec::new(), last_edit: (f64::NEG_INFINITY, 0) }
     }
 
     pub fn kind(&self) -> InputKind { match self.view { View::Files { .. } => InputKind::Files, View::Folders { .. } => InputKind::Folders } }
@@ -62,6 +67,51 @@ impl Workspace {
 
     /// Panes with edits not yet written to their file (the example has no files, so it never counts).
     pub fn unsaved(&self) -> usize { match &self.view { View::Files { panes, .. } => panes.iter().filter(|p| p.path.is_some() && p.modified()).count(), View::Folders { .. } => 0 } }
+
+    /// Record an undo step for `pane` whose text was `before`; the pane's current text becomes the new checkpoint.
+    pub fn record(&mut self, pane: usize, before: String, description: String) {
+        let View::Files { panes, .. } = &mut self.view else { return; };
+        let Some(p) = panes.get_mut(pane) else { return; };
+        if p.text == before { return; }
+        p.checkpoint = p.text.clone();
+        self.undo.push((pane, before, description));
+        if self.undo.len() > 200 { self.undo.remove(0); } // ponytail: whole-text snapshots, bounded; diffs if memory matters
+        self.redo.clear();
+        self.last_edit.0 = f64::NEG_INFINITY; // the next keystroke starts a new typing step
+    }
+
+    /// A keystroke landed in `pane` at `now`: start a new undo step after a 1 s pause or a pane switch.
+    pub fn typed(&mut self, pane: usize, now: f64) {
+        let new_step = now - self.last_edit.0 > 1.0 || self.last_edit.1 != pane;
+        self.last_edit = (now, pane);
+        if !new_step { return; }
+        let View::Files { panes, .. } = &mut self.view else { return; };
+        let Some(p) = panes.get_mut(pane) else { return; };
+        let (before, label) = (p.checkpoint.clone(), p.label.clone());
+        self.record(pane, before, format!("Typing in {label}"));
+        self.last_edit = (now, pane);
+    }
+
+    /// Typing paused: what's in the panes now is where the next typing step starts.
+    pub fn checkpoint(&mut self) {
+        if let View::Files { panes, .. } = &mut self.view { for p in panes { if p.checkpoint != p.text { p.checkpoint = p.text.clone(); } } }
+    }
+
+    pub fn undo(&mut self) -> Option<String> { self.step(true) }
+    pub fn redo(&mut self) -> Option<String> { self.step(false) }
+
+    fn step(&mut self, back: bool) -> Option<String> {
+        let (from, to) = if back { (&mut self.undo, &mut self.redo) } else { (&mut self.redo, &mut self.undo) };
+        let (pane, text, description) = from.pop()?;
+        let View::Files { panes, .. } = &mut self.view else { return None; };
+        let p = panes.get_mut(pane)?;
+        let current = std::mem::replace(&mut p.text, text);
+        p.checkpoint = p.text.clone();
+        to.push((pane, current, description.clone()));
+        self.focused_pane = pane;
+        self.last_edit.0 = f64::NEG_INFINITY;
+        Some(description)
+    }
 
     pub fn schedule(&mut self, sender: &Sender<Job>) {
         self.generation += 1;
@@ -85,7 +135,7 @@ pub fn from_paths(id: u64, paths: Vec<PathBuf>) -> Result<Workspace, String> {
     let directories = paths[0].is_dir();
     if paths.iter().any(|p| p.is_dir() != directories) { return Err("Compare files with files, or folders with folders.".into()); }
     if directories {
-        return Ok(Workspace { id, title: "Folder comparison".into(), view: View::Folders { roots: paths, entries: Vec::new() }, selected_change: None, selected_entry: None, scroll_to_change: false, focused_pane: 0, show_map: true, generation: 0, busy: true, last_activity: 0.0, ignore_blank: false, changes_only: false, query: String::new(), error: None, collapsed: HashSet::new(), undo: Vec::new() });
+        return Ok(Workspace { id, title: "Folder comparison".into(), view: View::Folders { roots: paths, entries: Vec::new() }, selected_change: None, selected_entry: None, scroll_to_change: false, focused_pane: 0, show_map: true, generation: 0, busy: true, last_activity: 0.0, ignore_blank: false, changes_only: false, query: String::new(), error: None, collapsed: HashSet::new(), undo: Vec::new(), redo: Vec::new(), last_edit: (f64::NEG_INFINITY, 0) });
     }
     let mut panes = Vec::new();
     let title = paths[0].file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "File".into());
@@ -94,9 +144,9 @@ pub fn from_paths(id: u64, paths: Vec<PathBuf>) -> Result<Workspace, String> {
         if bytes[..bytes.len().min(4096)].contains(&0) { return Err(format!("{} looks like a binary file. Qiff compares text files.", path.display())); }
         if bytes.len() > 16 * 1024 * 1024 { return Err(format!("{} is larger than the 16 MB text-file limit.", path.display())); }
         let text = String::from_utf8_lossy(&bytes).into_owned();
-        panes.push(Pane { path: Some(path), label, saved: text.clone(), text });
+        panes.push(Pane { path: Some(path), label, saved: text.clone(), checkpoint: text.clone(), text });
     }
-    Ok(Workspace { id, title: format!("{title} · {} versions", panes.len()), view: View::Files { panes, comparison: FileComparison::default() }, selected_change: Some(0), selected_entry: None, scroll_to_change: false, focused_pane: 0, show_map: true, generation: 0, busy: true, last_activity: 0.0, ignore_blank: false, changes_only: false, query: String::new(), error: None, collapsed: HashSet::new(), undo: Vec::new() })
+    Ok(Workspace { id, title: format!("{title} · {} versions", panes.len()), view: View::Files { panes, comparison: FileComparison::default() }, selected_change: Some(0), selected_entry: None, scroll_to_change: false, focused_pane: 0, show_map: true, generation: 0, busy: true, last_activity: 0.0, ignore_blank: false, changes_only: false, query: String::new(), error: None, collapsed: HashSet::new(), undo: Vec::new(), redo: Vec::new(), last_edit: (f64::NEG_INFINITY, 0) })
 }
 
 /// Pane titles: each input's file or folder name, or the full paths when two names are the same.
@@ -192,6 +242,34 @@ mod tests {
         assert!(from_paths(1, vec![files[0].clone(), root.join("missing.txt")]).is_err());
         assert!(from_paths(1, vec![files[0].clone(), root.join("folder 0")]).is_err());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn undo_redo_covers_block_actions_and_typing_bursts() {
+        let mut w = Workspace::demo(1);
+        let text = |w: &Workspace| match &w.view { View::Files { panes, .. } => panes[0].text.clone(), _ => unreachable!() };
+        let set = |w: &mut Workspace, t: &str| if let View::Files { panes, .. } = &mut w.view { panes[0].text = t.into(); };
+        let original = text(&w);
+        // Block action.
+        set(&mut w, "block");
+        w.record(0, original.clone(), "block".into());
+        // Typing: two keystrokes 0.2 s apart are one step, a 2 s pause starts another.
+        set(&mut w, "blockA"); w.typed(0, 10.0);
+        set(&mut w, "blockAB"); w.typed(0, 10.2);
+        w.checkpoint();
+        set(&mut w, "blockABC"); w.typed(0, 12.5);
+        assert_eq!(w.undo().as_deref(), Some("Typing in Original"));
+        assert_eq!(text(&w), "blockAB");
+        w.undo();
+        assert_eq!(text(&w), "block");
+        w.undo();
+        assert_eq!(text(&w), original);
+        assert!(w.undo().is_none());
+        w.redo(); w.redo();
+        assert_eq!(text(&w), "blockAB");
+        // A new edit drops the redo history.
+        set(&mut w, "x"); w.typed(0, 20.0);
+        assert!(w.redo().is_none());
     }
 
     #[test]

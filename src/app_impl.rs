@@ -237,7 +237,9 @@ impl QiffApp {
                 if icons::button(ui, Icon::Reload, "Reload from disk - F5").clicked() { self.action(Action::Reload, &ctx); }
                 if files {
                     let can_undo = !self.workspace().undo.is_empty();
-                    if ui.add_enabled(can_undo, theme::button("Undo")).on_hover_text("Undo the last block copy or delete - Ctrl+Z").clicked() { self.action(Action::Undo, &ctx); }
+                    let can_redo = !self.workspace().redo.is_empty();
+                    if ui.add_enabled(can_redo, theme::button("Redo")).on_hover_text("Redo - Ctrl+Shift+Z or Ctrl+Y").clicked() { self.action(Action::Redo, &ctx); }
+                    if ui.add_enabled(can_undo, theme::button("Undo")).on_hover_text("Undo the last block copy, delete or typing - Ctrl+Z").clicked() { self.action(Action::Undo, &ctx); }
                     if ui.add(theme::button("Save all")).on_hover_text("Save every modified pane - Ctrl+Shift+S saves as").clicked() { self.action(Action::SaveAll, &ctx); }
                     if ui.add(theme::primary("Save")).on_hover_text("Save focused pane - Ctrl+S").clicked() { self.action(Action::Save, &ctx); }
                 }
@@ -322,6 +324,7 @@ impl QiffApp {
         let mut save_pane = None;
         let mut chunk = None;
         let mut edited_any = false;
+        let mut edited_panes = Vec::new();
         for pane in 0..n {
             let rect = pane_rect(pane);
             let focused = self.workspace().focused_pane == pane;
@@ -365,6 +368,7 @@ impl QiffApp {
                 if let Some(change) = out.clicked { clicked = Some((pane, change)); }
                 if out.focused { clicked.get_or_insert((pane, None)); }
                 edited_any |= out.edited;
+                if out.edited { edited_panes.push(pane); }
                 if out.chunk.is_some() { chunk = out.chunk; }
             });
         }
@@ -388,7 +392,9 @@ impl QiffApp {
         }
         if edited_any {
             let now = ui.input(|i| i.time);
-            self.workspace_mut().last_activity = now.max(0.001);
+            let workspace = self.workspace_mut();
+            workspace.last_activity = now.max(0.001);
+            for pane in edited_panes { workspace.typed(pane, now); }
         }
         match chunk {
             Some(Chunk::Copy { change, from, to }) => { self.workspace_mut().selected_change = Some(change); self.workspace_mut().focused_pane = to; self.replace(from, to); }
@@ -792,7 +798,7 @@ impl QiffApp {
             let mut open = true;
             egui::Window::new("Keyboard shortcuts").collapsible(false).resizable(false).open(&mut open).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
                 ui.set_min_width(410.0);
-                for (key, description) in [("Alt + Up / Down", "Previous / next difference"), ("Alt + Left / Right", "Copy change to adjacent pane"), ("Alt + PgUp / PgDn", "Previous / next pane"), ("Ctrl + S", "Save focused pane"), ("Ctrl + Shift + S", "Save focused pane as"), ("Ctrl + N", "New comparison"), ("Ctrl + R or F5", "Reload from disk"), ("Ctrl + F", "Find text"), ("F9", "Show or hide overview map"), ("Ctrl + W", "Close workspace"), ("Ctrl + Z", "Undo block copy / delete (typing: undo in the editor)")] {
+                for (key, description) in [("Alt + Up / Down", "Previous / next difference"), ("Alt + Left / Right", "Copy change to adjacent pane"), ("Alt + PgUp / PgDn", "Previous / next pane"), ("Ctrl + S", "Save focused pane"), ("Ctrl + Shift + S", "Save focused pane as"), ("Ctrl + N", "New comparison"), ("Ctrl + R or F5", "Reload from disk"), ("Ctrl + F", "Find text"), ("F9", "Show or hide overview map"), ("Ctrl + W", "Close workspace"), ("Ctrl + Z", "Undo (block actions and typing)"), ("Ctrl + Shift + Z / Ctrl + Y", "Redo")] {
                     ui.horizontal(|ui| { ui.label(RichText::new(key).monospace().color(ink(ACCENT))); ui.with_layout(Layout::right_to_left(Align::Center), |ui| { ui.label(description); }); });
                     ui.add_space(5.0);
                 }

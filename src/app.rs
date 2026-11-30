@@ -5,7 +5,7 @@ use std::{path::PathBuf, sync::{mpsc::{self, Sender}}, time::Instant};
 #[derive(Clone, Copy, PartialEq)]
 enum Nav { Workspaces, Compare, Saved }
 #[derive(Clone, Copy, PartialEq)]
-enum Action { NewComparison, Save, SaveAll, Reload, Next, Previous, ToggleMap, SaveAs, NextPane, PrevPane, Close, Undo }
+enum Action { NewComparison, Save, SaveAll, Reload, Next, Previous, ToggleMap, SaveAs, NextPane, PrevPane, Close, Undo, Redo }
 /// Something that would throw away unsaved edits, waiting for the user's answer.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Pending { Close(u64), Reload(u64), Quit }
@@ -168,7 +168,8 @@ impl QiffApp {
             Action::NextPane => { let n = self.workspace().pane_count(); let current = self.workspace().focused_pane; self.workspace_mut().focused_pane = (current + 1) % n; }
             Action::PrevPane => { let n = self.workspace().pane_count(); let current = self.workspace().focused_pane; self.workspace_mut().focused_pane = (current + n - 1) % n; }
             Action::Close => { let _ = ctx; self.close_workspace(self.active, false); }
-            Action::Undo => self.undo(),
+            Action::Undo => self.undo(true),
+            Action::Redo => self.undo(false),
         }
     }
 
@@ -221,18 +222,13 @@ impl QiffApp {
         }
     }
 
-    fn push_undo(workspace: &mut Workspace, pane: usize, before: String, description: String) {
-        workspace.undo.push((pane, before, description));
-        if workspace.undo.len() > 200 { workspace.undo.remove(0); } // ponytail: bounded history, full texts per step
-    }
-
-    fn undo(&mut self) {
+    /// Undo (`back`) or redo the last block action or typing step.
+    fn undo(&mut self, back: bool) {
         let workspace = self.workspace_mut();
-        let Some((pane, before, description)) = workspace.undo.pop() else { self.toast("Nothing to undo"); return; };
-        if let View::Files { panes, .. } = &mut workspace.view { if let Some(p) = panes.get_mut(pane) { p.text = before; } }
-        workspace.focused_pane = pane;
-        self.toast(format!("Undone: {description}"));
-        self.schedule();
+        match if back { workspace.undo() } else { workspace.redo() } {
+            Some(description) => { self.toast(format!("{}: {description}", if back { "Undone" } else { "Redone" })); self.schedule(); }
+            None => self.toast(if back { "Nothing to undo" } else { "Nothing to redo" }),
+        }
     }
 
     fn navigate(&mut self, direction: i32) {
@@ -269,10 +265,10 @@ impl QiffApp {
             let workspace = self.workspace_mut();
             let Some(change) = workspace.selected_change else { return; };
             let View::Files { panes, comparison } = &mut workspace.view else { return; };
-            let before = std::mem::replace(&mut panes[destination].text, String::new());
+            let before = std::mem::take(&mut panes[destination].text);
             panes[destination].text = comparison.replace_block(&before, destination, change, source);
             let title = format!("Replaced change {} in {} with {}", change + 1, panes[destination].label, panes[source].label);
-            if panes[destination].text != before { Self::push_undo(workspace, destination, before, title.clone()); }
+            workspace.record(destination, before, title.clone());
             title
         };
         self.toast(title);
@@ -283,10 +279,10 @@ impl QiffApp {
         let label = {
             let workspace = self.workspace_mut();
             let View::Files { panes, comparison } = &mut workspace.view else { return; };
-            let before = std::mem::replace(&mut panes[pane].text, String::new());
+            let before = std::mem::take(&mut panes[pane].text);
             panes[pane].text = comparison.delete_block(&before, pane, change);
             let label = format!("Deleted change {} from {}", change + 1, panes[pane].label);
-            if panes[pane].text != before { Self::push_undo(workspace, pane, before, label.clone()); }
+            workspace.record(pane, before, label.clone());
             workspace.focused_pane = pane;
             label
         };
@@ -320,8 +316,10 @@ impl QiffApp {
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowLeft)) { let focus = self.workspace().focused_pane; if focus > 0 { self.replace(focus, focus - 1); } }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowRight)) { let focus = self.workspace().focused_pane; if focus + 1 < self.workspace().pane_count() { self.replace(focus, focus + 1); } }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::W)) { self.action(Action::Close, ctx); }
-        // While typing, Ctrl+Z belongs to the editor (undoes typing); otherwise it undoes block copies / deletes.
-        if !ctx.wants_keyboard_input() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::Z)) { self.action(Action::Undo, ctx); }
+        // One history for block actions and typing, so these are taken before the focused editor sees them.
+        // Redo first: Ctrl+Z also matches Ctrl+Shift+Z.
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, egui::Key::Z) || i.consume_key(egui::Modifiers::CTRL, egui::Key::Y)) { self.action(Action::Redo, ctx); }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::Z)) { self.action(Action::Undo, ctx); }
     }
 }
 
@@ -339,7 +337,7 @@ impl eframe::App for QiffApp {
         // Re-diff shortly after typing stops in an edited pane.
         let (activity, now) = (self.workspace().last_activity, ctx.input(|i| i.time));
         if activity > 0.0 {
-            if now - activity > 0.15 { self.workspace_mut().last_activity = 0.0; self.schedule(); }
+            if now - activity > 0.15 { self.workspace_mut().last_activity = 0.0; self.workspace_mut().checkpoint(); self.schedule(); }
             else { ctx.request_repaint_after(std::time::Duration::from_millis(120)); }
         }
         if self.screenshot { ctx.request_repaint(); }
@@ -372,7 +370,7 @@ mod ui_tests {
 
     fn frame(app: &mut QiffApp, ctx: &egui::Context, events: Vec<egui::Event>) {
         let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1500.0, 854.0))), events, ..Default::default() };
-        let _ = ctx.run(input, |ctx| { app.rail(ctx); app.status_bar(ctx); app.compare_screen(ctx); });
+        let _ = ctx.run(input, |ctx| { app.shortcuts(ctx); app.rail(ctx); app.status_bar(ctx); app.compare_screen(ctx); });
     }
 
     fn click(app: &mut QiffApp, ctx: &egui::Context, x: f32, y: f32) {
@@ -418,9 +416,9 @@ mod ui_tests {
         app.drop_block(0, 3);
         assert_ne!(pane_text(&app, 0), original[0]);
         assert_ne!(pane_text(&app, 3), original[3]);
-        app.undo();
+        app.undo(true);
         assert_eq!(pane_text(&app, 3), original[3], "undo restores the deleted block");
-        app.undo();
+        app.undo(true);
         assert_eq!(pane_text(&app, 0), original[0], "then the copied one");
         assert!(app.workspace().undo.is_empty());
     }
@@ -477,5 +475,12 @@ mod ui_tests {
         // Pane B: leftmost of its three buttons copies the block to pane A.
         click(&mut app, &ctx, pane_right(1) - 1.0 - 14.0 - 4.0 - 2.0 * 23.0, y);
         assert!(pane_text(&app, 0).contains("backup_count = 5"), "copy left should put B's block into A:\n{}", pane_text(&app, 0));
+        // Ctrl+Z while an editor still has keyboard focus must undo the block action, not go to the editor.
+        let key = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+        assert!(ctx.wants_keyboard_input(), "an editor keeps focus after clicking a block button");
+        frame(&mut app, &ctx, vec![key(egui::Key::Z, egui::Modifiers::CTRL)]);
+        assert!(!pane_text(&app, 0).contains("backup_count = 5"), "Ctrl+Z undoes the copy into A");
+        frame(&mut app, &ctx, vec![key(egui::Key::Z, egui::Modifiers::CTRL | egui::Modifiers::SHIFT)]);
+        assert!(pane_text(&app, 0).contains("backup_count = 5"), "Ctrl+Shift+Z redoes it");
     }
 }
