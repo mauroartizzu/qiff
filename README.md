@@ -1,22 +1,29 @@
-<p align="center">
-  <img src="assets/qiff-mascot.png" width="120" alt="qiff mascot">
-</p>
+<div align="center">
+  <img src="docs/assets/mascot.png" alt="qiff mascot" width="220">
 
-<h1 align="center">qiff</h1>
+  # qiff
 
-<p align="center">
-  <b>See every side.</b> A fast desktop diff and merge tool that compares up to <b>four</b> files or folders at once.
-</p>
+  **See every side. Compare and merge up to four files or folders at once.**
 
-<p align="center">
-  <a href="https://github.com/mauroartizzu/qiff/actions/workflows/ci.yml"><img src="https://github.com/mauroartizzu/qiff/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="https://github.com/mauroartizzu/qiff/releases/latest"><img src="https://img.shields.io/github/v/release/mauroartizzu/qiff?include_prereleases" alt="Latest release"></a>
-  <img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue" alt="License">
-</p>
+  [![CI](https://github.com/mauroartizzu/qiff/actions/workflows/ci.yml/badge.svg)](https://github.com/mauroartizzu/qiff/actions/workflows/ci.yml)
+  [![Release](https://github.com/mauroartizzu/qiff/actions/workflows/release.yml/badge.svg)](https://github.com/mauroartizzu/qiff/actions/workflows/release.yml)
+  [![Download Latest Release](https://img.shields.io/badge/download-latest%20release-948eff)](https://github.com/mauroartizzu/qiff/releases/latest)
+  [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#license)
+
+  [Releases](https://github.com/mauroartizzu/qiff/releases) · [Changelog](CHANGELOG.md) · [Roadmap](https://github.com/mauroartizzu/qiff/milestones)
+</div>
+
+---
 
 ![qiff comparing four versions of a file](docs/screenshot.png)
 
-Classic visual diff tools stop at three panes. qiff aligns two, three or four versions side by side, keeps every pane editable while the diff stays visible, and lets you move or delete changed blocks between versions with one click. It is written in Rust with [egui](https://github.com/emilk/egui), runs locally, and has no network access, accounts or telemetry.
+## Why this exists
+
+Visual diff tools like Meld are great, but they stop at three panes, and their interfaces have not changed much in years. Reviewing a feature branch, a release candidate and the shipped build against the original means juggling several windows. qiff puts **four** versions side by side in one modern, fast window, and lets you fix things right there.
+
+**qiff is free and open source. No ads, no accounts, no telemetry: it never touches the network.**
+
+It is written in Rust with [egui](https://github.com/emilk/egui), and most of the code was written with AI coding assistants as a way of exploring Rust desktop development.
 
 ## Features
 
@@ -28,20 +35,19 @@ Classic visual diff tools stop at three panes. qiff aligns two, three or four ve
 - **Fast.** Comparison runs on a background thread (four 20,000-line files align in about 60 ms), and only visible rows are drawn.
 - Dark and light themes, optional blank-line filtering, wrapped read-only view.
 
-## Install
+## Download
 
-### Prebuilt binaries
+Grab the latest build from the [Releases page](https://github.com/mauroartizzu/qiff/releases/latest), or use the direct links below (they always point at the newest release). Each release includes `SHA256SUMS.txt`; verify with `sha256sum -c SHA256SUMS.txt --ignore-missing` (Linux), `shasum -a 256 -c SHA256SUMS.txt --ignore-missing` (macOS) or `certutil -hashfile <file> SHA256` (Windows).
 
-Download the archive for your platform from the [latest release](https://github.com/mauroartizzu/qiff/releases/latest):
+| Platform | Download | Install |
+|---|---|---|
+| Debian / Ubuntu | [qiff-amd64.deb](https://github.com/mauroartizzu/qiff/releases/latest/download/qiff-amd64.deb) | `sudo apt install ./qiff-amd64.deb` |
+| Linux x86_64 | [qiff-x86_64-unknown-linux-gnu.tar.gz](https://github.com/mauroartizzu/qiff/releases/latest/download/qiff-x86_64-unknown-linux-gnu.tar.gz) | unpack, run `./install.sh` (to `~/.local`, adds a menu entry) |
+| Windows x86_64 | [qiff-x86_64-pc-windows-msvc.zip](https://github.com/mauroartizzu/qiff/releases/latest/download/qiff-x86_64-pc-windows-msvc.zip) | unpack, run `qiff.exe` |
+| macOS Apple Silicon | [qiff-aarch64-apple-darwin.tar.gz](https://github.com/mauroartizzu/qiff/releases/latest/download/qiff-aarch64-apple-darwin.tar.gz) | unpack, run `./qiff` |
+| macOS Intel | [qiff-x86_64-apple-darwin.tar.gz](https://github.com/mauroartizzu/qiff/releases/latest/download/qiff-x86_64-apple-darwin.tar.gz) | unpack, run `./qiff` |
 
-| Platform | File |
-|---|---|
-| Debian / Ubuntu | `qiff_<version>_amd64.deb`, then `sudo apt install ./qiff_*.deb` |
-| Linux x86_64 | `qiff-<version>-x86_64-unknown-linux-gnu.tar.gz`, unpack and run `./install.sh` (installs to `~/.local`, adds a menu entry) |
-| Windows x86_64 | `qiff-<version>-x86_64-pc-windows-msvc.zip`, unpack and run `qiff.exe` |
-| macOS Apple Silicon / Intel | `qiff-<version>-aarch64-apple-darwin.tar.gz` / `…-x86_64-apple-darwin.tar.gz` |
-
-`SHA256SUMS.txt` in each release lists the checksums. macOS and Windows binaries are not code-signed yet: on macOS run `xattr -d com.apple.quarantine qiff` once; on Windows choose *More info → Run anyway*.
+macOS and Windows binaries are not code-signed yet: on macOS run `xattr -d com.apple.quarantine qiff` once; on Windows choose *More info → Run anyway*.
 
 ### From source
 
@@ -87,6 +93,17 @@ All inputs must be the same kind (all files or all folders). Text files up to 16
 | F9 | Toggle overview map |
 | Ctrl + Z | Undo typing in a pane |
 
+## Status
+
+| Area | State |
+|---|---|
+| File comparison and editing (2–4 panes) | ✅ stable |
+| Folder comparison | ✅ stable |
+| Linux (X11 / Wayland) | ✅ tested |
+| Windows, macOS | 🟡 built and tested in CI, not yet tried by hand |
+| Wrapped lines | 🟡 read-only view |
+| Merge result pane, VCS integration | 🗺️ planned, see [milestones](https://github.com/mauroartizzu/qiff/milestones) |
+
 ## Development
 
 ```sh
@@ -98,11 +115,11 @@ QIFF_LIGHT=1 cargo run                       # light theme
 
 Source layout: `src/diff.rs` (alignment engine), `src/model.rs` (workspaces, files, saving), `src/app.rs` + `src/app_impl.rs` (UI), `src/theme.rs`, `src/icons.rs`, `src/art.rs`.
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow and [CHANGELOG.md](CHANGELOG.md) for release history. Planned work is tracked in [milestones](https://github.com/mauroartizzu/qiff/milestones).
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow, [SECURITY.md](SECURITY.md) to report a vulnerability, and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
 
 ## License
 
-Licensed under either of [Apache License 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT) at your option. This covers the source code and the qiff artwork in `assets/`.
+Licensed under either of [Apache License 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT) at your option. This covers the source code and the qiff artwork in `assets/` and `docs/assets/`.
 
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in qiff by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.
 
