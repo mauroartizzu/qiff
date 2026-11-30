@@ -83,6 +83,41 @@ impl QiffApp {
                 None => {}
             }
         }
+        if let Some(conflict) = self.conflict.clone() {
+            let mut answer = None;
+            egui::Window::new("File changed on disk")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .order(egui::Order::Foreground)
+                .show(ctx, |ui| {
+                    ui.set_min_width(380.0);
+                    ui.label(RichText::new(&conflict.message).size(13.0).color(text()));
+                    ui.label(
+                        RichText::new(
+                            "Overwriting replaces what is on disk with this pane's text.",
+                        )
+                        .size(12.0)
+                        .color(muted()),
+                    );
+                    ui.add_space(14.0);
+                    ui.horizontal(|ui| {
+                        if ui.add(theme::button("Overwrite")).clicked() {
+                            answer = Some(true);
+                        }
+                        if ui.add(theme::primary("Cancel")).clicked()
+                            || ui.input(|i| i.key_pressed(egui::Key::Escape))
+                        {
+                            answer = Some(false);
+                        }
+                    });
+                });
+            match answer {
+                Some(true) => self.overwrite_conflict(),
+                Some(false) => self.conflict = None,
+                None => {}
+            }
+        }
         if self.find_open {
             egui::Window::new("Find in this comparison")
                 .collapsible(false)

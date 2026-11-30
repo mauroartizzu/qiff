@@ -20,7 +20,58 @@ pub struct Pane {
     pub format: Format,
     /// Some bytes could not be decoded, so editing and saving would damage the file.
     pub read_only: bool,
+    /// What the file looked like when it was loaded or last saved; used to notice outside changes.
+    pub disk: Option<DiskState>,
 }
+
+/// Size, modification time and content hash of a file at one moment (B04).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DiskState {
+    pub len: u64,
+    pub modified: Option<std::time::SystemTime>,
+    pub hash: u64,
+}
+
+fn hash_bytes(bytes: &[u8]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    hasher.finish()
+}
+
+impl DiskState {
+    fn of(bytes: &[u8], path: &std::path::Path) -> Self {
+        let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+        DiskState {
+            len: bytes.len() as u64,
+            modified,
+            hash: hash_bytes(bytes),
+        }
+    }
+}
+
+/// Why a save did not happen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SaveError {
+    /// The file was changed or removed by something else since qiff read it.
+    ChangedOnDisk(String),
+    Failed(String),
+}
+
+impl std::fmt::Display for SaveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SaveError::ChangedOnDisk(m) | SaveError::Failed(m) => f.write_str(m),
+        }
+    }
+}
+
+impl From<SaveError> for String {
+    fn from(e: SaveError) -> String {
+        e.to_string()
+    }
+}
+
 impl Pane {
     pub fn new(path: Option<PathBuf>, label: String, text: String) -> Self {
         Pane {
@@ -31,6 +82,7 @@ impl Pane {
             text,
             format: Format::default(),
             read_only: false,
+            disk: None,
         }
     }
 
@@ -495,25 +547,132 @@ pub fn load_pane(path: PathBuf, label: String) -> Result<Pane, String> {
     let mut pane = Pane::new(Some(path), label, decoded.text);
     pane.format = decoded.format;
     pane.read_only = decoded.lossy;
+    pane.disk = Some(DiskState::of(
+        &bytes,
+        pane.path.as_ref().expect("set above"),
+    ));
     Ok(pane)
 }
 
-pub fn save_pane(pane: &mut Pane) -> Result<(), String> {
-    let Some(path) = &pane.path else {
+/// Saves one pane if it has unsaved edits. Refuses (with [`SaveError::ChangedOnDisk`]) when the file
+/// changed on disk since it was read; use [`save_pane_overwrite`] after the user agrees.
+pub fn save_pane(pane: &mut Pane) -> Result<(), SaveError> {
+    save_pane_with(pane, true)
+}
+
+/// Like [`save_pane`] but writes even if the file changed on disk.
+pub fn save_pane_overwrite(pane: &mut Pane) -> Result<(), SaveError> {
+    save_pane_with(pane, false)
+}
+
+fn save_pane_with(pane: &mut Pane, check: bool) -> Result<(), SaveError> {
+    let Some(path) = pane.path.clone() else {
         pane.saved = pane.text.clone();
         return Ok(());
     };
-    if pane.read_only {
-        return Err(format!(
-            "{} has bytes that could not be decoded, so it is read-only to protect the file.",
-            path.display()
-        ));
+    if !pane.modified() {
+        return Ok(()); // never touch a file that has no edits
     }
-    let bytes = text::encode(&pane.text, &pane.format)
-        .map_err(|e| format!("Couldn't save {}: {e}.", path.display()))?;
-    std::fs::write(path, bytes).map_err(|e| format!("Couldn't save {}: {e}", path.display()))?;
+    write_pane(pane, &path, check)?;
     pane.saved = pane.text.clone();
     Ok(())
+}
+
+/// Writes the pane's text to `path` (the pane's own file or a new one) and, on success only,
+/// makes `path` the pane's file (B09).
+pub fn save_pane_as(pane: &mut Pane, path: PathBuf, label: String) -> Result<(), SaveError> {
+    let same = pane.path.as_ref() == Some(&path);
+    write_pane(pane, &path, same)?;
+    pane.path = Some(path);
+    pane.label = label;
+    pane.saved = pane.text.clone();
+    Ok(())
+}
+
+fn write_pane(pane: &mut Pane, path: &std::path::Path, check: bool) -> Result<(), SaveError> {
+    let fail = |e: String| SaveError::Failed(format!("Couldn't save {}: {e}", path.display()));
+    if pane.read_only {
+        return Err(fail(
+            "some bytes could not be decoded, so the file is read-only to protect it".into(),
+        ));
+    }
+    let bytes = text::encode(&pane.text, &pane.format).map_err(&fail)?;
+    // Write through a symlink to the file it points at, so the link itself survives.
+    let target = match std::fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_symlink() => {
+            std::fs::canonicalize(path).map_err(|e| fail(e.to_string()))?
+        }
+        _ => path.to_path_buf(),
+    };
+    if check {
+        if let Some(previous) = pane.disk {
+            match std::fs::metadata(&target) {
+                Ok(m) if m.len() == previous.len && m.modified().ok() == previous.modified => {}
+                Ok(_) => {
+                    let now = std::fs::read(&target).map_err(|e| fail(e.to_string()))?;
+                    if hash_bytes(&now) != previous.hash {
+                        return Err(SaveError::ChangedOnDisk(format!(
+                            "{} changed on disk since it was opened.",
+                            path.display()
+                        )));
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    return Err(SaveError::ChangedOnDisk(format!(
+                        "{} was removed since it was opened.",
+                        path.display()
+                    )));
+                }
+                Err(e) => return Err(fail(e.to_string())),
+            }
+        }
+    }
+    write_atomic(&target, &bytes).map_err(fail)?;
+    pane.disk = Some(DiskState::of(&bytes, &target));
+    Ok(())
+}
+
+/// Writes next to the target and renames over it, so a failure leaves the original intact.
+/// ponytail: ownership and hard links of the original are not preserved; permissions are.
+fn write_atomic(target: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let existing = std::fs::metadata(target).ok();
+    if existing
+        .as_ref()
+        .is_some_and(|m| m.permissions().readonly())
+    {
+        return Err("the file is read-only".into());
+    }
+    let dir = target
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let name = target
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let temporary = dir.join(format!(".{name}.qiff-{}-{nanos}.tmp", std::process::id()));
+    let result = (|| {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+            .map_err(|e| e.to_string())?;
+        file.write_all(bytes).map_err(|e| e.to_string())?;
+        file.flush().map_err(|e| e.to_string())?;
+        file.sync_all().map_err(|e| e.to_string())?;
+        drop(file);
+        if let Some(m) = &existing {
+            std::fs::set_permissions(&temporary, m.permissions()).map_err(|e| e.to_string())?;
+        }
+        std::fs::rename(&temporary, target).map_err(|e| e.to_string())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result
 }
 
 pub fn demo_texts() -> [String; 4] {

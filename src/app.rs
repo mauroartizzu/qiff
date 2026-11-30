@@ -5,7 +5,7 @@ mod shortcuts;
 mod state;
 
 pub use state::QiffApp;
-pub(crate) use state::{Action, ChangeRow, Nav, Pending};
+pub(crate) use state::{Action, ChangeRow, Conflict, Nav, Pending};
 
 impl eframe::App for QiffApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {

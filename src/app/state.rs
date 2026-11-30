@@ -76,6 +76,15 @@ pub struct QiffApp {
     pub(crate) pending: Option<Pending>,
     /// Set once the user chose to quit without saving, so the next close request goes through.
     pub(crate) quit_confirmed: bool,
+    /// A save was refused because the file changed on disk; waiting for the user's answer.
+    pub(crate) conflict: Option<Conflict>,
+}
+
+#[derive(Clone)]
+pub(crate) struct Conflict {
+    pub(crate) workspace: u64,
+    pub(crate) pane: usize,
+    pub(crate) message: String,
 }
 
 impl QiffApp {
@@ -142,6 +151,7 @@ impl QiffApp {
             copied: None,
             pending: None,
             quit_confirmed: false,
+            conflict: None,
         };
         if let Some(paths) = initial {
             match model::from_paths(1, paths) {

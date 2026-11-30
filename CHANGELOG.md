@@ -12,6 +12,8 @@ The release workflow publishes the section matching the pushed tag as the GitHub
 - Copying or deleting a block no longer rewrites line endings: CRLF, LF and CR files keep their bytes outside the edited lines, and an empty file can receive a lone newline. Line-ending and final-newline differences are now reported as changes, with an *Ignore line endings* toggle to hide them. (B02)
 - Files that are not UTF-8 are no longer corrupted: UTF-8 BOM, UTF-16 (LE/BE, with BOM) and Windows-1252/Latin-1 files are saved back in their own encoding, byte for byte. Files with undecodable bytes open read-only; text the encoding cannot hold is refused on save instead of replaced. (B03)
 - The 16 MB limit is checked before a file is read, and UTF-16 files are no longer rejected as binary. (B22)
+- Saving is safer: Save and Save all write only panes with edits; a file changed (or removed) by another program since it was opened is not overwritten without asking; files are written to a temporary file and renamed, so a failed save leaves the original intact; permissions are kept and symlinks are written through; read-only files give a clear error. (B04)
+- Save As no longer renames the pane before the write succeeds. (B09)
 
 ### Changed
 - Internal: CI checks `cargo fmt` and `clippy -D warnings`; the UI code is split into real modules (`app/`, `ui/`); byte-exact test fixtures and property tests for the comparison engine. No behaviour change.

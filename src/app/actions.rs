@@ -8,19 +8,9 @@ impl QiffApp {
             Action::NewComparison => self.nav = Nav::Workspaces,
             Action::Save => {
                 let focused = self.workspace().focused_pane;
-                let result = match &mut self.workspace_mut().view {
-                    View::Files { panes, .. } => model::save_pane(&mut panes[focused]),
-                    _ => Err("Folder comparisons have no edited file to save here.".into()),
-                };
-                self.handle_save_result(result);
+                self.save_panes(Some(focused));
             }
-            Action::SaveAll => {
-                let result = match &mut self.workspace_mut().view {
-                    View::Files { panes, .. } => panes.iter_mut().try_for_each(model::save_pane),
-                    _ => Ok(()),
-                };
-                self.handle_save_result(result);
-            }
+            Action::SaveAll => self.save_panes(None),
             Action::Reload => {
                 if self.workspace().unsaved() > 0 {
                     self.pending = Some(Pending::Reload(self.workspace().id));
@@ -50,13 +40,13 @@ impl QiffApp {
             Action::SaveAs => {
                 if let Some(path) = rfd::FileDialog::new().set_title("Save pane as").save_file() {
                     let focused = self.workspace().focused_pane;
+                    let label = model::display_names(std::slice::from_ref(&path)).remove(0);
                     let result = if let View::Files { panes, .. } = &mut self.workspace_mut().view {
-                        panes[focused].path = Some(path);
-                        model::save_pane(&mut panes[focused])
+                        model::save_pane_as(&mut panes[focused], path, label)
                     } else {
                         Ok(())
                     };
-                    self.handle_save_result(result);
+                    self.finish_save(result, focused);
                 }
             }
             Action::NextPane => {
@@ -98,22 +88,87 @@ impl QiffApp {
         }
     }
 
-    pub(crate) fn handle_save_result(&mut self, result: Result<(), String>) {
-        match result {
-            Ok(()) => {
-                self.toast("Saved");
-                self.schedule();
-                // A saved file may sit inside an open folder comparison: rescan those.
-                for workspace in self
-                    .workspaces
-                    .iter_mut()
-                    .filter(|w| w.kind() == InputKind::Folders)
-                {
-                    workspace.schedule(&self.jobs);
+    /// Save the modified panes of this workspace: one pane, or all of them. Panes without edits are
+    /// never written. Stops at the first file that changed on disk and asks what to do.
+    pub(crate) fn save_panes(&mut self, only: Option<usize>) {
+        let outcome = match &mut self.workspace_mut().view {
+            View::Files { panes, .. } => {
+                let mut saved = 0;
+                let mut outcome = Ok(0);
+                for (index, pane) in panes.iter_mut().enumerate() {
+                    if only.is_some_and(|o| o != index) || !pane.modified() {
+                        continue;
+                    }
+                    match model::save_pane(pane) {
+                        Ok(()) => saved += 1,
+                        Err(e) => {
+                            outcome = Err((index, e));
+                            break;
+                        }
+                    }
+                    outcome = Ok(saved);
                 }
+                outcome
             }
-            Err(e) => self.toast(e),
+            _ => {
+                self.toast("Folder comparisons have no edited file to save here.");
+                return;
+            }
+        };
+        match outcome {
+            Ok(0) => self.toast("No changes to save"),
+            Ok(_) => self.after_save(),
+            Err((pane, e)) => self.finish_save(Err(e), pane),
         }
+    }
+
+    /// Report a save result; a file that changed on disk opens the overwrite dialog.
+    pub(crate) fn finish_save(&mut self, result: Result<(), model::SaveError>, pane: usize) {
+        match result {
+            Ok(()) => self.after_save(),
+            Err(model::SaveError::ChangedOnDisk(message)) => {
+                self.conflict = Some(Conflict {
+                    workspace: self.workspace().id,
+                    pane,
+                    message,
+                });
+            }
+            Err(e) => self.toast(e.to_string()),
+        }
+    }
+
+    fn after_save(&mut self) {
+        self.toast("Saved");
+        self.schedule();
+        // A saved file may sit inside an open folder comparison: rescan those.
+        for workspace in self
+            .workspaces
+            .iter_mut()
+            .filter(|w| w.kind() == InputKind::Folders)
+        {
+            workspace.schedule(&self.jobs);
+        }
+    }
+
+    /// The user chose to overwrite a file that changed on disk.
+    pub(crate) fn overwrite_conflict(&mut self) {
+        let Some(conflict) = self.conflict.take() else {
+            return;
+        };
+        let Some(workspace) = self
+            .workspaces
+            .iter_mut()
+            .find(|w| w.id == conflict.workspace)
+        else {
+            return;
+        };
+        let result = match &mut workspace.view {
+            View::Files { panes, .. } => panes
+                .get_mut(conflict.pane)
+                .map_or(Ok(()), model::save_pane_overwrite),
+            _ => Ok(()),
+        };
+        self.finish_save(result, conflict.pane);
     }
 
     /// Save every modified pane of one workspace.
@@ -125,7 +180,8 @@ impl QiffApp {
             View::Files { panes, .. } => panes
                 .iter_mut()
                 .filter(|p| p.modified())
-                .try_for_each(model::save_pane),
+                .try_for_each(model::save_pane)
+                .map_err(String::from),
             _ => Ok(()),
         }
     }
