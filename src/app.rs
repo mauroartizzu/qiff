@@ -82,7 +82,11 @@ impl QiffApp {
                         if workspace.selected_change.is_some_and(|c| c >= comparison.changes.len()) { workspace.selected_change = comparison.changes.len().checked_sub(1); }
                         *old = comparison;
                     },
-                    Ok(Computed::Folders(entries)) => if let View::Folders { entries: old, .. } = &mut workspace.view { *old = entries; },
+                    Ok(Computed::Folders(entries)) => if let View::Folders { entries: old, .. } = &mut workspace.view {
+                        // First scan: start with every folder folded so four big trees stay navigable.
+                        if old.is_empty() { workspace.collapsed = entries.iter().filter(|e| e.directory).map(|e| e.relative.clone()).collect(); }
+                        *old = entries;
+                    },
                     Err(error) => workspace.error = Some(error),
                 }
             }
@@ -177,7 +181,7 @@ impl QiffApp {
                 }
             }
             View::Folders { entries, .. } => {
-                let candidates: Vec<_> = entries.iter().enumerate().filter(|(_, e)| !e.directory).map(|(i, _)| i).collect();
+                let candidates: Vec<_> = model::visible_entries(entries, &workspace.collapsed, workspace.changes_only, &workspace.query).into_iter().filter(|i| !entries[*i].directory).collect();
                 if !candidates.is_empty() {
                     let current = workspace.selected_entry.and_then(|selected| candidates.iter().position(|i| *i == selected));
                     let position = match (current, direction < 0) { (None, true) => candidates.len() - 1, (None, false) => 0, (Some(i), true) => (i + candidates.len() - 1) % candidates.len(), (Some(i), false) => (i + 1) % candidates.len() };
@@ -307,6 +311,32 @@ mod ui_tests {
     fn pane_text(app: &QiffApp, pane: usize) -> String {
         let View::Files { panes, .. } = &app.workspace().view else { panic!("files") };
         panes[pane].text.clone()
+    }
+
+    /// Frame-time probe: `cargo test --release frame_time -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn frame_time() {
+        let ctx = egui::Context::default();
+        let mut app = QiffApp::new(&ctx, None, false);
+        let texts: Vec<String> = (0..4).map(|p| (0..20_000).map(|i| if i % 50 == p { format!("changed line {i} in {p}\n") } else { format!("let value_{i} = compute({i}, \"some text here\");\n") }).collect()).collect();
+        let comparison = diff::compare(&texts, false);
+        if let View::Files { panes, comparison: c } = &mut app.workspace_mut().view { for (pane, text) in panes.iter_mut().zip(&texts) { pane.text = text.clone(); pane.saved = text.clone(); } *c = comparison; }
+        app.workspace_mut().busy = false;
+        let time = |app: &mut QiffApp, label: &str| {
+            for _ in 0..3 { let out = ctx.run(Default::default(), |ctx| { app.rail(ctx); app.status_bar(ctx); app.compare_screen(ctx); }); ctx.tessellate(out.shapes, 1.0); }
+            let start = Instant::now();
+            for i in 0..20 {
+                let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1500.0, 900.0))), events: vec![egui::Event::PointerMoved(Pos2::new(400.0, 300.0 + i as f32))], ..Default::default() };
+                let out = ctx.run(input, |ctx| { app.rail(ctx); app.status_bar(ctx); app.compare_screen(ctx); });
+                ctx.tessellate(out.shapes, 1.0);
+            }
+            eprintln!("{label}: {:.2} ms/frame", start.elapsed().as_secs_f64() * 1000.0 / 20.0);
+        };
+        time(&mut app, "files 4x20k");
+        let entries: Vec<_> = (0..20_000).map(|i| diff::Entry { path: PathBuf::new(), relative: format!("dir{}/sub{}/file{i}.txt", i / 1000, i / 100), directory: false, states: vec![if i % 7 == 0 { EntryState::Conflict } else { EntryState::Same }; 4], sizes: vec![None; 4] }).collect();
+        app.workspace_mut().view = View::Folders { roots: vec![PathBuf::from("a"), PathBuf::from("b"), PathBuf::from("c"), PathBuf::from("d")], entries };
+        time(&mut app, "folders 20k");
     }
 
     /// Drives the real compare screen headlessly: every pane is a live editor, and block actions copy/delete.

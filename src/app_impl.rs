@@ -3,6 +3,9 @@ use qiff::icons::{self, Icon};
 #[derive(Clone, Copy)]
 enum Chunk { Copy { change: usize, from: usize, to: usize }, Drop { change: usize, pane: usize } }
 
+/// Editor galley cache per pane: (text it was laid out from, style key, galley).
+type GalleyCache = std::sync::Arc<(String, u64, std::sync::Arc<egui::Galley>)>;
+
 #[derive(Default)]
 struct PaneOut { offset: f32, clicked: Option<Option<usize>>, focused: bool, edited: bool, chunk: Option<Chunk> }
 
@@ -386,8 +389,10 @@ impl QiffApp {
         let buffer = &mut panes[pane].text;
         let rows = &comparison.rows;
         let width = ui.available_width();
-        let longest = buffer.lines().map(str::len).max().unwrap_or(0);
-        let content_w = if wrap { width } else { (gutter + 24.0 + longest as f32 * char_w).max(width) };
+        // Text width comes from last frame's cached galley; scanning the buffer every frame is O(file size).
+        let cache_id = egui::Id::new(("qiff-galley", ws_id, pane));
+        let text_w = ui.data(|d| d.get_temp::<GalleyCache>(cache_id)).map(|c| c.2.size().x).unwrap_or_else(|| buffer.lines().map(str::len).max().unwrap_or(0) as f32 * char_w);
+        let content_w = if wrap { width } else { (gutter + 24.0 + text_w).max(width) };
         let font = FontId::monospace(12.5);
         let mut out = PaneOut::default();
         let scroll = egui::ScrollArea::both()
@@ -446,10 +451,10 @@ impl QiffApp {
                             None => match last { Some(line) => info[line].1 += 1, None => lead += 1 },
                         }
                     }
-                    let cache_id = egui::Id::new(("qiff-galley", ws_id, pane));
                     let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, _wrap: f32| {
-                        let key = { use std::hash::{Hash, Hasher}; let mut h = std::collections::hash_map::DefaultHasher::new(); (buf.as_str(), generation, busy, line_h.to_bits(), text().to_array()).hash(&mut h); h.finish() };
-                        if let Some((cached, galley)) = ui.data(|d| d.get_temp::<(u64, std::sync::Arc<egui::Galley>)>(cache_id)) { if cached == key { return galley; } }
+                        // Cheap key plus a memcmp of the text: hashing a large buffer every frame was the main cost.
+                        let key = { use std::hash::{Hash, Hasher}; let mut h = std::collections::hash_map::DefaultHasher::new(); (generation, busy, line_h.to_bits(), text().to_array()).hash(&mut h); h.finish() };
+                        if let Some(cache) = ui.data(|d| d.get_temp::<GalleyCache>(cache_id)) { if cache.1 == key && cache.0 == buf.as_str() { return cache.2.clone(); } }
                         let mut job = egui::text::LayoutJob::default();
                         job.wrap.max_width = f32::INFINITY;
                         let fill0 = info.first().map_or(0, |i| i.1);
@@ -467,7 +472,7 @@ impl QiffApp {
                         }
                         if job.text.is_empty() { job.append("", 0.0, egui::TextFormat { font_id: font.clone(), line_height: Some(line_h), ..Default::default() }); }
                         let galley = ui.fonts(|f| f.layout_job(job));
-                        ui.data_mut(|d| d.insert_temp(cache_id, (key, galley.clone())));
+                        ui.data_mut(|d| d.insert_temp::<GalleyCache>(cache_id, std::sync::Arc::new((buf.as_str().to_owned(), key, galley.clone()))));
                         galley
                     };
                     let editor = egui::TextEdit::multiline(buffer)
@@ -523,11 +528,14 @@ impl QiffApp {
             ui.label(RichText::new("Changes").size(12.0).strong().color(text()));
             ui.add_space(4.0);
             let mut selected = None;
-            egui::ScrollArea::vertical().id_salt(("qiff-changes", self.workspace().id)).auto_shrink([false, false]).show(ui, |ui| {
-                for change in self.change_rows() {
+            let rows = self.change_rows();
+            ui.spacing_mut().item_spacing.y = 0.0;
+            egui::ScrollArea::vertical().id_salt(("qiff-changes", self.workspace().id)).auto_shrink([false, false]).show_rows(ui, 48.0, rows.len(), |ui, range| {
+                for change in &rows[range] {
                     let current = self.workspace().selected_change == Some(change.index);
                     let response = egui::Frame::new().fill(if current { raised() } else { Color32::TRANSPARENT }).corner_radius(6.0).inner_margin(7.0).show(ui, |ui| {
                         ui.set_width(ui.available_width());
+                        ui.set_height(34.0); // fixed row height so show_rows only builds visible entries
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(format!("{:02}", change.index + 1)).size(11.0).strong().color(if current { ink(ACCENT) } else { muted() }));
                             ui.label(RichText::new(format!("{} lines", change.count)).size(10.0).color(muted()));
@@ -545,61 +553,102 @@ impl QiffApp {
         });
     }
 
+    /// One tree for all folders (folders fold), one state column per input. Only visible rows are built.
     fn folder_workspace(&mut self, ui: &mut egui::Ui) {
-        let (roots, entries) = if let View::Folders { roots, entries } = &self.workspace().view { (roots.clone(), entries.clone()) } else { return };
-        let count = roots.len();
-        ui.horizontal_wrapped(|ui| {
-            for (index, root) in roots.iter().enumerate() {
-                ui.label(RichText::new(format!("{}  {}", pane_letter(index), root.display())).size(11.0).color(ink(pane_color(index))));
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| { ui.label(RichText::new(format!("{} items", entries.len())).size(11.0).color(muted())); });
-        });
-        ui.add_space(4.0);
-        let path_width = (ui.available_width() - count as f32 * 110.0 - 190.0).max(200.0);
-        let total_width = path_width + count as f32 * 100.0 + 125.0;
-        egui::Frame::new().fill(bg()).stroke(Stroke::new(1.0_f32, border())).corner_radius(9.0).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
-            let mut open = false;
-            egui::ScrollArea::both().id_salt("folder-rows").auto_shrink([false, false]).max_height(ui.available_height() - 5.0).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.allocate_ui_with_layout(Vec2::new(path_width, 25.0), Layout::left_to_right(Align::Center), |ui| { ui.set_min_width(path_width); ui.label(RichText::new("PATH").size(10.0).color(muted())); });
-                    for index in 0..count { ui.add_sized([100.0, 25.0], egui::Label::new(RichText::new(format!("{}  VERSION", pane_letter(index))).size(9.5).color(ink(pane_color(index))))); }
-                    ui.add_sized([130.0, 25.0], egui::Label::new(RichText::new("STATUS").size(10.0).color(muted())));
-                });
-                ui.separator();
-                let query = self.workspace().query.to_lowercase();
-                for (index, entry) in entries.iter().enumerate() {
-                    if self.workspace().changes_only && entry.states.iter().all(|s| *s == EntryState::Same) { continue; }
-                    if !query.is_empty() && !entry.relative.to_lowercase().contains(&query) { continue; }
-                    let selected = self.workspace().selected_entry == Some(index);
-                    let response = ui.allocate_ui(Vec2::new(total_width, 30.0), |ui| {
-                        ui.horizontal(|ui| {
-                            let indent = entry.relative.matches('/').count();
-                            let icon = if entry.directory { "/" } else { "" };
-                            let entry_text = format!("{}{}{}", "  ".repeat(indent), entry.relative.rsplit('/').next().unwrap_or(&entry.relative), icon);
-                            if ui.allocate_ui_with_layout(Vec2::new(path_width, 26.0), Layout::left_to_right(Align::Center), |ui| { ui.set_min_width(path_width); ui.add(egui::Label::new(RichText::new(entry_text).size(11.5).color(if selected { ink(ACCENT) } else { text() })).sense(Sense::click()).truncate()) }).inner.double_clicked() { open = true; }
-                            for state in &entry.states {
-                                let (symbol, color) = match state { EntryState::Same => ("Same", TEAL), EntryState::Modified => ("Changed", AMBER), EntryState::Added => ("Missing", faint()), EntryState::Conflict => ("Differs", CHANGE_FG) };
-                                ui.add_sized([100.0, 26.0], egui::Label::new(RichText::new(symbol).size(10.5).color(ink(color))));
-                            }
-                            let differing = entry.states.iter().any(|s| *s != EntryState::Same);
-                            let (label, color) = if entry.directory { ("Folder", faint()) } else if !differing { ("Identical", TEAL) } else if entry.states.contains(&EntryState::Added) { ("Missing / added", ACCENT) } else { ("Content differs", AMBER) };
-                            ui.add_sized([130.0, 26.0], egui::Label::new(RichText::new(label).size(10.5).color(ink(color))));
-                        });
-                    }).response.interact(Sense::click());
-                    if selected { ui.painter().rect_stroke(response.rect, 4.0, Stroke::new(1.0_f32, ACCENT), egui::StrokeKind::Inside); }
-                    if response.clicked() { self.workspace_mut().selected_entry = Some(index); }
-                    if response.double_clicked() { open = true; }
-                    if selected && ui.add(egui::Label::new(RichText::new("Open file comparison >").size(10.0).color(ink(ACCENT))).sense(Sense::click())).clicked() { open = true; }
+        let (mut toggle, mut select, mut open, mut fold_all) = (None, None, false, None);
+        {
+            let workspace = &self.workspaces[self.active];
+            let View::Folders { roots, entries } = &workspace.view else { return };
+            let count = roots.len();
+            let searching = !workspace.query.is_empty();
+            let visible = model::visible_entries(entries, &workspace.collapsed, workspace.changes_only, &workspace.query);
+            ui.horizontal_wrapped(|ui| {
+                for (index, root) in roots.iter().enumerate() {
+                    ui.label(RichText::new(format!("{}  {}", pane_letter(index), root.display())).size(11.0).color(ink(pane_color(index))));
                 }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.add(theme::button("Collapse all")).on_hover_text("Fold every folder - Left arrow folds the selected one").clicked() { fold_all = Some(true); }
+                    if ui.add(theme::button("Expand all")).on_hover_text("Unfold every folder - Right arrow unfolds the selected one").clicked() { fold_all = Some(false); }
+                    let shown = if searching { format!("{} of {} items match", visible.len(), entries.len()) } else { format!("{} items", entries.len()) };
+                    ui.label(RichText::new(shown).size(11.0).color(muted()));
+                });
             });
-            if open { self.open_selected_entry(); }
-        });
+            ui.add_space(4.0);
+            let (col_w, status_w, row_h) = (92.0, 120.0, 24.0);
+            egui::Frame::new().fill(bg()).stroke(Stroke::new(1.0_f32, border())).corner_radius(9.0).inner_margin(egui::Margin::symmetric(8, 6)).show(ui, |ui| {
+                let path_w = (ui.available_width() - count as f32 * col_w - status_w).max(160.0);
+                let (head, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.0), Sense::hover());
+                let painter = ui.painter();
+                painter.text(Pos2::new(head.left() + 8.0, head.center().y), egui::Align2::LEFT_CENTER, "PATH", FontId::proportional(10.0), muted());
+                for index in 0..count {
+                    painter.text(Pos2::new(head.left() + path_w + (index as f32 + 0.5) * col_w, head.center().y), egui::Align2::CENTER_CENTER, format!("{}  VERSION", pane_letter(index)), FontId::proportional(9.5), ink(pane_color(index)));
+                }
+                painter.text(Pos2::new(head.left() + path_w + count as f32 * col_w + status_w / 2.0, head.center().y), egui::Align2::CENTER_CENTER, "STATUS", FontId::proportional(10.0), muted());
+                ui.separator();
+                ui.spacing_mut().item_spacing.y = 0.0;
+                egui::ScrollArea::vertical().id_salt(("folder-rows", workspace.id)).auto_shrink([false, false]).max_height(ui.available_height() - 5.0).show_rows(ui, row_h, visible.len(), |ui, range| {
+                    for &index in &visible[range] {
+                        let entry = &entries[index];
+                        let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h), Sense::click());
+                        let painter = ui.painter();
+                        let selected = workspace.selected_entry == Some(index);
+                        if selected { painter.rect(rect, 4.0, raised(), Stroke::new(1.0_f32, ACCENT), egui::StrokeKind::Inside); }
+                        else if response.hovered() { painter.rect_filled(rect, 4.0, surface()); }
+                        let differing = entry.states.iter().any(|s| *s != EntryState::Same);
+                        let missing = entry.states.contains(&EntryState::Added);
+                        let depth = if searching { 0 } else { entry.relative.matches('/').count() };
+                        let mut x = rect.left() + 6.0 + depth as f32 * 16.0;
+                        let arrow = Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(16.0, row_h));
+                        if entry.directory && !searching {
+                            let (c, r) = (arrow.center(), 4.0);
+                            let points = if workspace.collapsed.contains(&entry.relative) { vec![c + Vec2::new(-r * 0.6, -r), c + Vec2::new(r * 0.8, 0.0), c + Vec2::new(-r * 0.6, r)] } else { vec![c + Vec2::new(-r, -r * 0.6), c + Vec2::new(r, -r * 0.6), c + Vec2::new(0.0, r * 0.8)] };
+                            painter.add(egui::Shape::convex_polygon(points, muted(), Stroke::NONE));
+                        }
+                        x += 18.0;
+                        let color = if missing { ink(ACCENT) } else if differing { ink(AMBER) } else { text() };
+                        icons::paint(ui, if entry.directory { Icon::Folder } else { Icon::File }, Rect::from_center_size(Pos2::new(x + 7.0, rect.center().y), Vec2::splat(14.0)), color);
+                        let name = if searching { entry.relative.as_str() } else { entry.relative.rsplit('/').next().unwrap_or(&entry.relative) };
+                        let path_cell = Rect::from_x_y_ranges(x + 20.0..=rect.left() + path_w - 6.0, rect.y_range());
+                        ui.painter().with_clip_rect(path_cell).text(Pos2::new(path_cell.left(), rect.center().y), egui::Align2::LEFT_CENTER, name, FontId::proportional(12.0), color);
+                        let painter = ui.painter();
+                        for (pane, state) in entry.states.iter().enumerate() {
+                            let (label, color) = match state { EntryState::Same => ("Same", TEAL), EntryState::Modified => ("Changed", AMBER), EntryState::Added => ("Missing", faint()), EntryState::Conflict => ("Differs", CHANGE_FG) };
+                            painter.text(Pos2::new(rect.left() + path_w + (pane as f32 + 0.5) * col_w, rect.center().y), egui::Align2::CENTER_CENTER, label, FontId::proportional(10.5), ink(color));
+                        }
+                        let (label, color) = if !differing { ("Identical", TEAL) } else if missing { ("Missing / added", ACCENT) } else if entry.directory { ("Contains changes", AMBER) } else { ("Content differs", AMBER) };
+                        painter.text(Pos2::new(rect.left() + path_w + count as f32 * col_w + status_w / 2.0, rect.center().y), egui::Align2::CENTER_CENTER, label, FontId::proportional(10.5), ink(color));
+                        let on_arrow = response.interact_pointer_pos().is_some_and(|p| arrow.contains(p));
+                        if response.clicked() { select = Some(index); if entry.directory && on_arrow { toggle = Some(entry.relative.clone()); } }
+                        if response.double_clicked() && !on_arrow { if entry.directory { toggle = Some(entry.relative.clone()); } else { open = true; } }
+                        response.on_hover_text_at_pointer(&entry.relative);
+                    }
+                });
+            });
+            // Keyboard: Enter opens / folds, Left / Right fold the selected folder.
+            if !ui.ctx().wants_keyboard_input() {
+                if let Some(entry) = workspace.selected_entry.and_then(|i| entries.get(i)) {
+                    let (enter, left, right) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight)));
+                    let folded = workspace.collapsed.contains(&entry.relative);
+                    if entry.directory && ((enter) || (left && !folded) || (right && folded)) { toggle = Some(entry.relative.clone()); }
+                    if !entry.directory && enter { open = true; }
+                }
+            }
+        }
+        let workspace = self.workspace_mut();
+        if let Some(index) = select { workspace.selected_entry = Some(index); }
+        if let Some(path) = toggle { if !workspace.collapsed.remove(&path) { workspace.collapsed.insert(path); } }
+        match fold_all {
+            Some(true) => if let View::Folders { entries, .. } = &workspace.view { workspace.collapsed = entries.iter().filter(|e| e.directory).map(|e| e.relative.clone()).collect(); },
+            Some(false) => workspace.collapsed.clear(),
+            None => {}
+        }
+        if open { self.open_selected_entry(); }
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             ui.label(RichText::new("Identical").size(10.0).color(ink(TEAL)));
             ui.label(RichText::new("Content differs").size(10.0).color(ink(AMBER)));
-            ui.label(RichText::new("Missing").size(10.0).color(faint()));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| { ui.label(RichText::new("Double-click a file to compare its contents").size(10.0).color(muted())); });
+            ui.label(RichText::new("Missing").size(10.0).color(ink(ACCENT)));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| { ui.label(RichText::new("Double-click a file to compare it, a folder to fold it · Ctrl+F finds files (* and ? wildcards)").size(10.0).color(muted())); });
         });
     }
 
@@ -674,13 +723,14 @@ impl QiffApp {
             egui::Window::new("Find in this comparison").collapsible(false).resizable(false).default_width(420.0).anchor(egui::Align2::CENTER_TOP, Vec2::new(0.0, 115.0)).show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     if self.workspace().kind() == InputKind::Folders { self.find_text = self.workspace().query.clone(); }
-                    let response = ui.add(egui::TextEdit::singleline(&mut self.find_text).hint_text("Find text…").desired_width(270.0));
+                    let hint = if self.workspace().kind() == InputKind::Folders { "Find files… e.g. *.rs, src/*test*" } else { "Find text…" };
+                    let response = ui.add(egui::TextEdit::singleline(&mut self.find_text).hint_text(hint).desired_width(270.0));
                     if response.changed() && self.workspace().kind() == InputKind::Folders { self.workspace_mut().query = self.find_text.clone(); }
                     response.request_focus();
                     if ui.button("Close").clicked() { self.find_open = false; self.find_text.clear(); self.workspace_mut().query.clear(); }
                 });
                 ui.add_space(5.0);
-                ui.label(RichText::new("Matching lines are highlighted. F3 and Shift+F3 move between changes.").size(10.0).color(muted()));
+                ui.label(RichText::new(if self.workspace().kind() == InputKind::Folders { "Lists matching files and folders. * matches anything, ? one character." } else { "Matching lines are highlighted. F3 and Shift+F3 move between changes." }).size(10.0).color(muted()));
             });
         }
         if self.shortcuts {

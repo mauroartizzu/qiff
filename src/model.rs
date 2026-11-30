@@ -1,5 +1,5 @@
-use crate::diff::{compare, Entry, FileComparison};
-use std::{path::PathBuf, sync::mpsc::Sender};
+use crate::diff::{compare, Entry, EntryState, FileComparison};
+use std::{collections::HashSet, path::PathBuf, sync::mpsc::Sender};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum InputKind { Files, Folders }
@@ -37,6 +37,8 @@ pub struct Workspace {
     pub changes_only: bool,
     pub query: String,
     pub error: Option<String>,
+    /// Folder view: relative paths of collapsed directories.
+    pub collapsed: HashSet<String>,
 }
 
 impl Workspace {
@@ -47,7 +49,7 @@ impl Workspace {
             path: None, label: label.into(), saved: text.clone(), text,
         }).collect();
         let comparison = compare(&panes.iter().map(|p| p.text.clone()).collect::<Vec<_>>(), false);
-        Self { id, title: "settings.rs · 4 versions".into(), view: View::Files { panes, comparison }, selected_change: Some(0), selected_entry: None, scroll_to_change: false, focused_pane: 1, show_map: true, generation: 0, busy: false, last_activity: 0.0, ignore_blank: false, changes_only: false, query: String::new(), error: None }
+        Self { id, title: "settings.rs · 4 versions".into(), view: View::Files { panes, comparison }, selected_change: Some(0), selected_entry: None, scroll_to_change: false, focused_pane: 1, show_map: true, generation: 0, busy: false, last_activity: 0.0, ignore_blank: false, changes_only: false, query: String::new(), error: None, collapsed: HashSet::new() }
     }
 
     pub fn kind(&self) -> InputKind { match self.view { View::Files { .. } => InputKind::Files, View::Folders { .. } => InputKind::Folders } }
@@ -78,7 +80,7 @@ pub fn from_paths(id: u64, paths: Vec<PathBuf>) -> Result<Workspace, String> {
     if paths.iter().any(|p| p.is_dir() != directories) { return Err("Compare files with files, or folders with folders.".into()); }
     if paths.iter().any(|p| !p.exists()) { return Err("One of the selected paths doesn't exist.".into()); }
     if directories {
-        return Ok(Workspace { id, title: "Folder comparison".into(), view: View::Folders { roots: paths, entries: Vec::new() }, selected_change: None, selected_entry: None, scroll_to_change: false, focused_pane: 0, show_map: true, generation: 0, busy: true, last_activity: 0.0, ignore_blank: false, changes_only: false, query: String::new(), error: None });
+        return Ok(Workspace { id, title: "Folder comparison".into(), view: View::Folders { roots: paths, entries: Vec::new() }, selected_change: None, selected_entry: None, scroll_to_change: false, focused_pane: 0, show_map: true, generation: 0, busy: true, last_activity: 0.0, ignore_blank: false, changes_only: false, query: String::new(), error: None, collapsed: HashSet::new() });
     }
     let mut panes = Vec::new();
     for path in paths {
@@ -89,7 +91,51 @@ pub fn from_paths(id: u64, paths: Vec<PathBuf>) -> Result<Workspace, String> {
         let label = path.file_name().and_then(|s| s.to_str()).unwrap_or("File").to_owned();
         panes.push(Pane { path: Some(path), label, saved: text.clone(), text });
     }
-    Ok(Workspace { id, title: format!("{} · {} versions", panes[0].label, panes.len()), view: View::Files { panes, comparison: FileComparison::default() }, selected_change: Some(0), selected_entry: None, scroll_to_change: false, focused_pane: 0, show_map: true, generation: 0, busy: true, last_activity: 0.0, ignore_blank: false, changes_only: false, query: String::new(), error: None })
+    Ok(Workspace { id, title: format!("{} · {} versions", panes[0].label, panes.len()), view: View::Files { panes, comparison: FileComparison::default() }, selected_change: Some(0), selected_entry: None, scroll_to_change: false, focused_pane: 0, show_map: true, generation: 0, busy: true, last_activity: 0.0, ignore_blank: false, changes_only: false, query: String::new(), error: None, collapsed: HashSet::new() })
+}
+
+/// Indices of folder entries to show: a filtered flat list while searching, otherwise the tree minus collapsed subtrees.
+/// Expects `entries` in tree order (see `diff::compare_directories`).
+pub fn visible_entries(entries: &[Entry], collapsed: &HashSet<String>, changes_only: bool, query: &str) -> Vec<usize> {
+    let differs = |e: &Entry| e.states.iter().any(|s| *s != EntryState::Same);
+    if !query.is_empty() {
+        let query = query.to_lowercase();
+        return entries.iter().enumerate().filter(|(_, e)| (!changes_only || differs(e)) && matches_query(&query, &e.relative)).map(|(i, _)| i).collect();
+    }
+    let mut hidden: Option<&str> = None;
+    let mut out = Vec::new();
+    for (i, e) in entries.iter().enumerate() {
+        if let Some(prefix) = hidden {
+            if e.relative.len() > prefix.len() && e.relative.starts_with(prefix) && e.relative.as_bytes()[prefix.len()] == b'/' { continue; }
+            hidden = None;
+        }
+        if changes_only && !differs(e) { continue; }
+        out.push(i);
+        if e.directory && collapsed.contains(&e.relative) { hidden = Some(&e.relative); }
+    }
+    out
+}
+
+/// Case-insensitive file search. Plain text matches anywhere in the path; `*` and `?` make it a wildcard
+/// pattern matched against the file name or the whole relative path (`*.rs`, `src/*test*`, `v?.txt`).
+/// `query` must already be lowercase.
+pub fn matches_query(query: &str, path: &str) -> bool {
+    let path = path.to_lowercase();
+    if !query.contains(['*', '?']) { return path.contains(query); }
+    let name = path.rsplit('/').next().unwrap_or(&path);
+    glob(query, name) || glob(query, &path)
+}
+
+fn glob(pattern: &str, text: &str) -> bool {
+    let (p, t): (Vec<char>, Vec<char>) = (pattern.chars().collect(), text.chars().collect());
+    let (mut pi, mut ti, mut star, mut mark) = (0, 0, None, 0);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) { pi += 1; ti += 1; }
+        else if pi < p.len() && p[pi] == '*' { star = Some(pi); mark = ti; pi += 1; }
+        else if let Some(s) = star { pi = s + 1; mark += 1; ti = mark; }
+        else { return false; }
+    }
+    p[pi..].iter().all(|c| *c == '*')
 }
 
 pub fn save_pane(pane: &mut Pane) -> Result<(), String> {
@@ -134,6 +180,26 @@ mod tests {
         assert!(from_paths(1, vec![files[0].clone(), root.join("missing.txt")]).is_err());
         assert!(from_paths(1, vec![files[0].clone(), root.join("folder 0")]).is_err());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn folder_tree_folds_and_wildcard_search() {
+        let entry = |relative: &str, directory: bool, same: bool| Entry { path: PathBuf::new(), relative: relative.into(), directory, states: vec![if same { EntryState::Same } else { EntryState::Conflict }; 2], sizes: vec![None; 2] };
+        let entries = [entry("src", true, false), entry("src/deep", true, true), entry("src/deep/x.rs", false, true), entry("src/main.rs", false, false), entry("src-old.txt", false, true), entry("v1.txt", false, true)];
+        let names = |v: Vec<usize>| v.into_iter().map(|i| entries[i].relative.as_str()).collect::<Vec<_>>();
+        let mut collapsed = HashSet::new();
+        assert_eq!(names(visible_entries(&entries, &collapsed, false, "")).len(), 6);
+        collapsed.insert("src/deep".to_owned());
+        assert_eq!(names(visible_entries(&entries, &collapsed, false, "")), ["src", "src/deep", "src/main.rs", "src-old.txt", "v1.txt"]);
+        collapsed.insert("src".to_owned());
+        assert_eq!(names(visible_entries(&entries, &collapsed, false, "")), ["src", "src-old.txt", "v1.txt"]);
+        assert_eq!(names(visible_entries(&entries, &HashSet::new(), true, "")), ["src", "src/main.rs"]);
+        // Search ignores folding.
+        assert_eq!(names(visible_entries(&entries, &collapsed, false, "*.RS")), ["src/deep/x.rs", "src/main.rs"]);
+        assert_eq!(names(visible_entries(&entries, &collapsed, false, "v?.txt")), ["v1.txt"]);
+        assert_eq!(names(visible_entries(&entries, &collapsed, false, "src/*")), ["src/deep", "src/deep/x.rs", "src/main.rs"]);
+        assert_eq!(names(visible_entries(&entries, &collapsed, false, "main")), ["src/main.rs"]);
+        assert!(glob("a*b*c", "axxbyyc") && !glob("a*b*c", "axxbyy") && glob("*", "") && !glob("?", ""));
     }
 }
 

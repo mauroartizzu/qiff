@@ -288,7 +288,22 @@ pub fn compare_directories(roots: &[PathBuf], ignore_blank: bool) -> io::Result<
         }
         result.push(Entry { path: full[0].clone(), relative, directory, states, sizes });
     }
+    // A folder that contains any difference is itself changed.
+    let dirty: std::collections::HashSet<&str> = result.iter().filter(|e| !e.directory && e.states.iter().any(|s| *s != EntryState::Same))
+        .flat_map(|e| e.relative.match_indices('/').map(|(i, _)| &e.relative[..i])).collect();
+    let dirty: std::collections::HashSet<String> = dirty.into_iter().map(str::to_owned).collect();
+    for entry in result.iter_mut().filter(|e| e.directory && dirty.contains(&e.relative)) {
+        for state in &mut entry.states { if *state == EntryState::Same { *state = EntryState::Modified; } }
+    }
+    // Tree order: each folder directly followed by its contents, folders before files.
+    result.sort_by(|a, b| tree_key(a).cmp(&tree_key(b)));
     Ok(result)
+}
+
+fn tree_key(entry: &Entry) -> Vec<(bool, &str)> {
+    let parts: Vec<&str> = entry.relative.split('/').collect();
+    let last = parts.len() - 1;
+    parts.into_iter().enumerate().map(|(i, part)| (i == last && !entry.directory, part)).collect()
 }
 
 fn walk(root: &Path, current: &Path, pane: usize, roots_len: usize, paths: &mut BTreeMap<String, Vec<Option<PathBuf>>>) -> io::Result<()> {
@@ -422,7 +437,9 @@ mod tests {
         assert!(entry("nested/changed.txt").states.iter().all(|state| *state == EntryState::Conflict));
         assert_eq!(entry("only-a.txt").states, vec![EntryState::Modified, EntryState::Added, EntryState::Added, EntryState::Added]);
         assert_eq!(entry("binary.bin").states[0], EntryState::Conflict);
-        assert_eq!(entry("nested").states, vec![EntryState::Same; 4]);
+        assert_eq!(entry("nested").states, vec![EntryState::Modified; 4], "a folder with a changed file is changed");
+        let order: Vec<_> = entries.iter().map(|e| e.relative.as_str()).collect();
+        assert_eq!(order, ["nested", "nested/changed.txt", "binary.bin", "only-a.txt", "same.txt"], "tree order, folders first");
         fs::write(root.join("blank-a"), b"a\n\nb\r\n").unwrap();
         fs::write(root.join("blank-b"), b"a\r\nb\n").unwrap();
         assert!(files_same(&root.join("blank-a"), &root.join("blank-b"), true).unwrap());
