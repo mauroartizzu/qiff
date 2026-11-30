@@ -61,7 +61,7 @@ jobs:
           cargo install cargo-deb --locked
           mkdir -p target/release && cp target/${{ matrix.target }}/release/qiff target/release/qiff
           cargo deb --no-build --output dist/qiff-amd64.deb
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.target }}
           path: |
