@@ -42,7 +42,7 @@ jobs:
       - name: Package
         shell: bash
         run: |
-          name="qiff-${GITHUB_REF_NAME}-${{ matrix.target }}"
+          name="qiff-${{ matrix.target }}"  # version-free so README links to releases/latest/download/... keep working
           mkdir -p "dist/$name"
           cp README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE "dist/$name/"
           if [ "${{ matrix.archive }}" = zip ]; then
@@ -60,7 +60,7 @@ jobs:
         run: |
           cargo install cargo-deb --locked
           mkdir -p target/release && cp target/${{ matrix.target }}/release/qiff target/release/qiff
-          cargo deb --no-build --output dist/
+          cargo deb --no-build --output dist/qiff-amd64.deb
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.target }}
