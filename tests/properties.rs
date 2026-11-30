@@ -1,0 +1,137 @@
+//! Property tests over 2-4 small random files (invariants I1-I5 of QIFF_PLAN.md).
+//!
+//! Tests that fail on the 0.2.5 baseline are `#[ignore]`d with the bug they expose; the
+//! commit that fixes the bug removes the ignore. Run them with `cargo test -- --ignored`.
+
+use proptest::prelude::*;
+use qiff::{
+    diff::{compare, FileComparison},
+    model::{Pane, View, Workspace},
+};
+
+/// Small alphabet that includes blank lines and a repeated line, so alignment is ambiguous.
+const LINES: [&str; 5] = ["a", "b", "c", "", "a b"];
+
+fn text() -> impl Strategy<Value = String> {
+    (prop::collection::vec(0..LINES.len(), 0..7), any::<bool>()).prop_map(|(picks, newline)| {
+        let mut text = picks
+            .iter()
+            .map(|i| LINES[*i])
+            .collect::<Vec<_>>()
+            .join("\n");
+        if newline && !picks.is_empty() {
+            text.push('\n');
+        }
+        text
+    })
+}
+
+fn texts() -> impl Strategy<Value = Vec<String>> {
+    prop::collection::vec(text(), 2..=4)
+}
+
+fn line_count(text: &str) -> usize {
+    qiff::diff::split_lines(text).len()
+}
+
+/// The pane's line indices in row order.
+fn row_order(c: &FileComparison, pane: usize) -> Vec<usize> {
+    c.rows.iter().filter_map(|r| r.cells[pane].line).collect()
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(10_000))]
+
+    /// I1: every pane's lines appear in the rows exactly once, in order.
+    #[test]
+    #[ignore = "B01: align_pair trusts stale indices from similar"]
+    fn i1_rows_cover_every_line_in_order(texts in texts()) {
+        let c = compare(&texts, false);
+        for (pane, text) in texts.iter().enumerate() {
+            prop_assert_eq!(row_order(&c, pane), (0..line_count(text)).collect::<Vec<_>>());
+        }
+    }
+
+    /// I1 with "ignore blank lines" on (every line must still have a row).
+    #[test]
+    #[ignore = "B10: ignored lines get no row"]
+    fn i1_rows_cover_every_line_when_ignoring_blanks(texts in texts()) {
+        let c = compare(&texts, true);
+        for (pane, text) in texts.iter().enumerate() {
+            prop_assert_eq!(row_order(&c, pane), (0..line_count(text)).collect::<Vec<_>>());
+        }
+    }
+
+    /// I2: identical inputs have no hunks.
+    #[test]
+    fn i2_identical_inputs_have_no_changes(one in text(), count in 2usize..=4) {
+        let c = compare(&vec![one; count], false);
+        prop_assert!(c.changes.is_empty());
+    }
+
+    /// I3: copying every differing hunk from S to D makes D equal S.
+    /// The comparison is recomputed after each copy because ranges go stale.
+    #[test]
+    #[ignore = "B01/B02: row order and line endings"]
+    fn i3_copying_all_hunks_makes_destination_equal_source(
+        mut texts in texts(), source in 0usize..4, destination in 0usize..4,
+    ) {
+        let (source, destination) = (source % texts.len(), destination % texts.len());
+        prop_assume!(source != destination);
+        for _ in 0..64 {
+            let c = compare(&texts, false);
+            let range = |pane: usize, change: usize| {
+                let (start, end) = c.changes[change].ranges[pane];
+                c.original_lines[pane][start..end].to_vec()
+            };
+            let Some(change) = (0..c.changes.len()).find(|i| range(source, *i) != range(destination, *i)) else { break };
+            texts[destination] = c.replace_block(&texts[destination], destination, change, source);
+        }
+        prop_assert_eq!(&texts[destination], &texts[source]);
+    }
+
+    /// I4: a copy changes no byte outside the replaced range.
+    #[test]
+    #[ignore = "B02: replace_block rejoins lines with \\n"]
+    fn i4_copy_changes_nothing_outside_the_range(
+        texts in texts(), source in 0usize..4, destination in 0usize..4, pick in 0usize..8,
+    ) {
+        let (source, destination) = (source % texts.len(), destination % texts.len());
+        prop_assume!(source != destination);
+        let c = compare(&texts, false);
+        prop_assume!(!c.changes.is_empty());
+        let change = pick % c.changes.len();
+        let (start, end) = c.changes[change].ranges[destination];
+        let before = &texts[destination];
+        let after = c.replace_block(before, destination, change, source);
+        let lines: Vec<&str> = before.split_inclusive('\n').collect();
+        let head: String = lines[..start].concat();
+        let tail: String = lines[end..].concat();
+        prop_assert!(after.starts_with(&head), "head changed: {before:?} -> {after:?}");
+        prop_assert!(after.ends_with(&tail), "tail changed: {before:?} -> {after:?}");
+    }
+
+    /// I5 (model level): undoing every recorded step restores the exact original bytes.
+    #[test]
+    fn i5_undo_restores_exact_bytes(
+        texts in texts(), steps in prop::collection::vec((0usize..4, 0usize..4, 0usize..8), 1..6),
+    ) {
+        let mut w = Workspace::demo(1);
+        let View::Files { panes, .. } = &mut w.view else { unreachable!() };
+        *panes = texts.iter().map(|t| Pane { path: None, label: "p".into(), text: t.clone(), saved: t.clone(), checkpoint: t.clone() }).collect();
+        for (source, destination, pick) in steps {
+            let View::Files { panes, .. } = &mut w.view else { unreachable!() };
+            let (source, destination) = (source % panes.len(), destination % panes.len());
+            let current: Vec<String> = panes.iter().map(|p| p.text.clone()).collect();
+            let c = compare(&current, false);
+            if c.changes.is_empty() { continue; }
+            let before = std::mem::take(&mut panes[destination].text);
+            panes[destination].text = c.replace_block(&before, destination, pick % c.changes.len(), source);
+            w.record(destination, before, "copy".into());
+        }
+        while w.undo().is_some() {}
+        let View::Files { panes, .. } = &w.view else { unreachable!() };
+        let restored: Vec<&String> = panes.iter().map(|p| &p.text).collect();
+        prop_assert_eq!(restored, texts.iter().collect::<Vec<_>>());
+    }
+}
