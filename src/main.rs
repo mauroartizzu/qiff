@@ -19,8 +19,43 @@ fn mascot_icon() -> Option<egui::IconData> {
     })
 }
 
+/// The Windows build has no console of its own, so `--help`, `--version` and `--update` would print
+/// nowhere. When started from a terminal, borrow that terminal's console for output (B15).
+/// ponytail: written without a Windows machine to run it on; check by hand with `qiff --version`
+/// from cmd.exe and PowerShell. Output that is already redirected is left alone.
+#[cfg(windows)]
+fn attach_parent_console() {
+    use std::os::windows::io::IntoRawHandle;
+    extern "system" {
+        fn AttachConsole(process_id: u32) -> i32;
+        fn GetStdHandle(which: u32) -> isize;
+        fn SetStdHandle(which: u32, handle: isize) -> i32;
+    }
+    const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
+    const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
+    const STD_ERROR_HANDLE: u32 = -12i32 as u32;
+    // SAFETY: plain Win32 calls with valid arguments; the opened console handle is leaked on purpose.
+    unsafe {
+        if AttachConsole(ATTACH_PARENT_PROCESS) == 0 {
+            return;
+        }
+        for which in [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+            let current = GetStdHandle(which);
+            if current == 0 || current == -1 {
+                if let Ok(console) = std::fs::OpenOptions::new().write(true).open("CONOUT$") {
+                    SetStdHandle(which, console.into_raw_handle() as isize);
+                }
+            }
+        }
+    }
+}
+
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(windows)]
+    if !args.is_empty() {
+        attach_parent_console();
+    }
     let mut screenshot = false;
     let mut paths = Vec::new();
     let mut i = 0;
@@ -70,13 +105,14 @@ fn main() -> eframe::Result<()> {
         }
         i += 1;
     }
-    if !paths.is_empty() && !(2..=4).contains(&paths.len()) {
+    if paths.len() > 4 {
         eprintln!("Qiff compares two, three or four paths.");
         std::process::exit(2);
     }
 
     // Bad paths fail here, in the terminal, instead of opening the example comparison.
-    if !paths.is_empty() {
+    // A single path (a file manager's "Open with") just opens the start screen with it chosen.
+    if paths.len() >= 2 {
         if let Err(error) = qiff::model::from_paths(0, paths.clone()) {
             eprintln!("qiff: {error}");
             std::process::exit(2);

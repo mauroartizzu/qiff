@@ -160,7 +160,16 @@ impl QiffApp {
             editor_focused: false,
             conflict: None,
         };
-        if let Some(paths) = initial {
+        if let Some(paths) = initial.clone().filter(|p| p.len() == 1) {
+            // One path is not a comparison yet: open the start screen with it already chosen.
+            app.draft.kind = if paths[0].is_dir() {
+                InputKind::Folders
+            } else {
+                InputKind::Files
+            };
+            app.draft.paths = paths;
+            app.nav = Nav::Workspaces;
+        } else if let Some(paths) = initial {
             match model::from_paths(1, paths) {
                 Ok(workspace) => app.workspaces[0] = workspace,
                 Err(e) => app.message = Some((e, Instant::now())),

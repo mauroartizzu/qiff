@@ -102,3 +102,11 @@ fn oversize_files_are_refused_and_utf16_is_not_binary() {
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// B18: the desktop entry must pass every selected path, not just one URL.
+#[test]
+fn desktop_entry_passes_all_selected_files() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("packaging/linux/qiff.desktop");
+    let text = std::fs::read_to_string(path).unwrap();
+    assert!(text.lines().any(|l| l == "Exec=qiff %F"), "{text}");
+}

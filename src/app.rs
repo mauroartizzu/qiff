@@ -69,7 +69,7 @@ mod ui_tests {
     use eframe::egui::{Pos2, Rect, Vec2};
     use qiff::{
         diff::{self, EntryState},
-        model::{View, Workspace},
+        model::{InputKind, View, Workspace},
     };
     use std::{path::PathBuf, time::Instant};
 
@@ -143,6 +143,21 @@ mod ui_tests {
         app.undo(true);
         assert_eq!(pane_text(&app, 0), original[0], "then the copied one");
         assert!(app.workspace().undo.is_empty());
+    }
+
+    /// B18: a file manager's "Open with" can pass a single path; that opens the start screen with it chosen.
+    #[test]
+    fn a_single_path_opens_the_start_screen_with_it_selected() {
+        let ctx = egui::Context::default();
+        let file = std::env::temp_dir().join("qiff-single.txt");
+        std::fs::write(&file, "x").unwrap();
+        let app = QiffApp::new(&ctx, Some(vec![file.clone()]), false);
+        assert!(app.nav == Nav::Workspaces);
+        assert_eq!(app.draft.paths, vec![file.clone()]);
+        assert!(app.draft.kind == InputKind::Files);
+        let dir = QiffApp::new(&ctx, Some(vec![std::env::temp_dir()]), false);
+        assert!(dir.draft.kind == InputKind::Folders);
+        std::fs::remove_file(file).unwrap();
     }
 
     /// B06: insert a line, then copy a block before the new comparison arrives. The copy used the old
