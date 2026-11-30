@@ -6,6 +6,8 @@ The release workflow publishes the section matching the pushed tag as the GitHub
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-11-30
+
 ### Changed
 - Panes and folder columns are titled with the file or folder name instead of A / B / C / D; when names are the same, the full paths are shown.
 
@@ -37,7 +39,8 @@ The release workflow publishes the section matching the pushed tag as the GitHub
 - Linux desktop entry and icon, user install script, and `.deb` package.
 - Release binaries for Linux, Windows and macOS (Intel and Apple Silicon).
 
-[Unreleased]: https://github.com/mauroartizzu/qiff/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/mauroartizzu/qiff/compare/v0.2.2...HEAD
+[0.2.2]: https://github.com/mauroartizzu/qiff/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/mauroartizzu/qiff/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/mauroartizzu/qiff/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/mauroartizzu/qiff/releases/tag/v0.1.0
