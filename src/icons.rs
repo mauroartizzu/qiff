@@ -62,7 +62,7 @@ pub fn add(ui: &mut egui::Ui, icon: Icon, size: f32, color: Color32) -> egui::Re
 }
 
 pub fn button(ui: &mut egui::Ui, icon: Icon, tooltip: &str) -> egui::Response {
-    let button = egui::Button::new("").fill(ui.visuals().widgets.inactive.bg_fill).stroke(ui.visuals().widgets.inactive.bg_stroke).min_size(Vec2::new(30.0, 28.0));
+    let button = egui::Button::new("").fill(ui.visuals().widgets.inactive.bg_fill).stroke(ui.visuals().widgets.inactive.bg_stroke).corner_radius(crate::theme::RADIUS).min_size(Vec2::new(30.0, crate::theme::BUTTON_H));
     let response = ui.add(button).on_hover_text(tooltip);
     let rect = Rect::from_center_size(response.rect.center(), Vec2::splat(17.0));
     paint(ui, icon, rect, ui.visuals().text_color());

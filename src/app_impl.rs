@@ -51,7 +51,8 @@ fn chunk_actions(ui: &mut egui::Ui, origin: Pos2, view: Rect, tops: &[f32], line
             let Some(act) = act else { continue; };
             x -= size.x + 3.0;
             let rect = Rect::from_min_size(Pos2::new(x, y), size);
-            let response = ui.interact(rect, ui.id().with(("chunk", change, x as i32)), Sense::click()).on_hover_text(tip);
+            // The editor underneath would show a text cursor; these are buttons.
+            let response = ui.interact(rect, ui.id().with(("chunk", change, x as i32)), Sense::click()).on_hover_cursor(egui::CursorIcon::Default).on_hover_text(tip);
             let strong = response.hovered() || selected == Some(change);
             ui.painter().rect(rect, 4.0, if response.hovered() { pane_color(pane).gamma_multiply(0.35) } else { raised() }, Stroke::new(1.0_f32, if strong { pane_color(pane).gamma_multiply(0.8) } else { border() }), egui::StrokeKind::Inside);
             icons::paint(ui, icon, rect.shrink(3.0), if strong { text() } else { muted() });
@@ -86,7 +87,7 @@ impl QiffApp {
             }
             ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
                 ui.add_space(17.0);
-                if ui.add(theme::icon("?").fill(Color32::TRANSPARENT).stroke(Stroke::NONE)).on_hover_text("Keyboard shortcuts").clicked() { self.shortcuts = true; }
+                if ui.add(theme::icon("?")).on_hover_text("Keyboard shortcuts").clicked() { self.shortcuts = true; }
                 ui.add_space(8.0);
                 if icons::button(ui, Icon::Settings, "Preferences").clicked() { self.preferences = true; }
             });
@@ -99,11 +100,11 @@ impl QiffApp {
             ui.label(RichText::new("qiff").size(23.0).strong().color(text()));
             ui.label(RichText::new("/").size(18.0).color(border()));
             ui.label(RichText::new("Comparison workspace").size(13.0).color(muted()));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.add(theme::primary("New comparison")).clicked() { self.nav = Nav::Workspaces; }
-                ui.add_space(7.0);
-                if ui.add(theme::button("Reload")).on_hover_text("Reload from disk - F5").clicked() { let context = ui.ctx().clone(); self.action(Action::Reload, &context); }
-            });
+            if self.nav != Nav::Workspaces {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.add(theme::primary("New comparison")).clicked() { self.nav = Nav::Workspaces; }
+                });
+            }
         });
     }
 
@@ -128,8 +129,10 @@ impl QiffApp {
                             ui.add_space(18.0);
                             theme::pill(ui, "LOCAL BY DESIGN", TEAL);
                         });
-                        let art_size = Vec2::new(ui.available_width().min(410.0), 220.0);
-                        qiff::art::add(ui, qiff::art::MASCOT, art_size);
+                        // Same light-purple card as the README: the white parrot and wordmark need it on the light theme.
+                        egui::Frame::new().fill(ACCENT).corner_radius(16.0).inner_margin(egui::Margin::symmetric(28, 14)).show(ui, |ui| {
+                            qiff::art::add(ui, qiff::art::MASCOT, Vec2::new(150.0, 200.0));
+                        });
                     });
                 });
                 ui.add_space(22.0);
@@ -256,21 +259,26 @@ impl QiffApp {
             if icons::button(ui, Icon::Down, "Next change - Alt+Down").clicked() { self.action(Action::Next, &ctx); }
             let status = if busy { "Comparing…".to_owned() } else if total == 0 { "No differences".to_owned() } else if kind == InputKind::Files { format!("Change {} of {}", selected.max(1), total) } else { format!("{total} differing files") };
             ui.label(RichText::new(status).size(12.0).color(ink(if total > 0 { AMBER } else { TEAL })));
-            ui.label(RichText::new(format!("· {inputs} inputs")).size(11.0).color(muted()));
+            let items = match &self.workspace().view { View::Folders { entries, .. } => format!(" · {} items", entries.len()), _ => String::new() };
+            ui.label(RichText::new(format!("· {inputs} inputs{items}")).size(11.0).color(muted()));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.add(theme::button("Find")).on_hover_text("Find - Ctrl+F").clicked() { self.find_open = !self.find_open; }
                 if kind == InputKind::Files {
                     let mut map = self.workspace().show_map;
-                    if ui.checkbox(&mut map, "Overview").on_hover_text("Toggle overview map - F9").changed() { self.workspace_mut().show_map = map; }
-                }
-                if ui.add(theme::button("Find")).on_hover_text("Find - Ctrl+F").clicked() { self.find_open = !self.find_open; }
-                if kind == InputKind::Folders {
-                    let mut changes_only = self.workspace().changes_only;
-                    if ui.checkbox(&mut changes_only, "Changes only").changed() { self.workspace_mut().changes_only = changes_only; }
-                } else {
+                    if theme::toggle(ui, &mut map, "Overview").on_hover_text("Change overview beside the panes - F9").changed() { self.workspace_mut().show_map = map; }
                     let mut ignore = self.workspace().ignore_blank;
-                    if ui.checkbox(&mut ignore, "Ignore blank lines").changed() { self.workspace_mut().ignore_blank = ignore; self.schedule(); }
+                    if theme::toggle(ui, &mut ignore, "Ignore blank lines").changed() { self.workspace_mut().ignore_blank = ignore; self.schedule(); }
                     let mut wrap = self.wrap;
-                    if ui.checkbox(&mut wrap, "Wrap lines").changed() { self.wrap = wrap; }
+                    if theme::toggle(ui, &mut wrap, "Wrap lines").on_hover_text("Wrapped view is read-only").changed() { self.wrap = wrap; }
+                } else {
+                    let mut changes_only = self.workspace().changes_only;
+                    if theme::toggle(ui, &mut changes_only, "Changes only").on_hover_text("Hide identical files and folders").changed() { self.workspace_mut().changes_only = changes_only; }
+                    ui.add_space(6.0);
+                    let workspace = self.workspace_mut();
+                    if ui.add(theme::button("Collapse all")).on_hover_text("Fold every folder - Left arrow folds the selected one").clicked() {
+                        if let View::Folders { entries, .. } = &workspace.view { workspace.collapsed = entries.iter().filter(|e| e.directory).map(|e| e.relative.clone()).collect(); }
+                    }
+                    if ui.add(theme::button("Expand all")).on_hover_text("Unfold every folder - Right arrow unfolds the selected one").clicked() { workspace.collapsed.clear(); }
                 }
             });
         });
@@ -337,28 +345,30 @@ impl QiffApp {
                 (p.label.clone(), p.path.as_ref().map(|p| p.display().to_string()), p.modified() && p.path.is_some(), panes.iter().map(|p| p.label.clone()).collect::<Vec<_>>())
             };
             let on_disk = path.is_some();
-            ui.scope_builder(egui::UiBuilder::new().max_rect(header.shrink2(Vec2::new(8.0, 3.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
+            // Right to left: buttons and save state claim their space first, the name truncates into the rest.
+            ui.scope_builder(egui::UiBuilder::new().max_rect(header.shrink2(Vec2::new(6.0, 4.0))).layout(Layout::right_to_left(Align::Center)), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                let name = ui.add(egui::Label::new(RichText::new(&label).size(12.0).strong().color(ink(pane_color(pane)))).sense(Sense::click()).truncate());
-                if name.on_hover_text(path.unwrap_or_else(|| label.clone())).clicked() { self.workspace_mut().focused_pane = pane; }
+                theme::compact(ui);
+                let has_change = self.workspace().selected_change.is_some();
+                ui.add_enabled_ui(has_change, |ui| {
+                    ui.menu_button("Take…", |ui| {
+                        ui.label(RichText::new("Replace the selected change here with:").size(11.0).color(muted()));
+                        for (source, source_label) in labels.iter().enumerate() {
+                            if source == pane { continue; }
+                            if ui.button(RichText::new(source_label).color(ink(pane_color(source)))).clicked() { take = Some((source, pane)); ui.close(); }
+                        }
+                    }).response.on_hover_text("Copy the selected change from any other pane into this one");
+                });
                 // qiff never autosaves: say plainly whether this pane matches its file.
                 if modified {
+                    if ui.add(theme::primary("Save").min_size(Vec2::new(0.0, 20.0))).on_hover_text("Write this pane to its file - Ctrl+S").clicked() { save_pane = Some(pane); }
                     ui.label(RichText::new("● Unsaved").size(10.5).strong().color(ink(AMBER))).on_hover_text("Edited in qiff, not written to disk yet. qiff does not autosave.");
-                    if ui.add(theme::primary(RichText::new("Save").size(10.5))).on_hover_text("Write this pane to its file").clicked() { save_pane = Some(pane); }
                 } else if on_disk {
                     ui.label(RichText::new("Saved").size(10.0).color(faint())).on_hover_text("Matches the file on disk");
                 }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let has_change = self.workspace().selected_change.is_some();
-                    ui.add_enabled_ui(has_change, |ui| {
-                        ui.menu_button(RichText::new("Take…").size(11.0), |ui| {
-                            ui.label(RichText::new("Replace the selected change here with:").size(11.0).color(muted()));
-                            for (source, source_label) in labels.iter().enumerate() {
-                                if source == pane { continue; }
-                                if ui.button(RichText::new(source_label).color(ink(pane_color(source)))).clicked() { take = Some((source, pane)); ui.close(); }
-                            }
-                        }).response.on_hover_text("Copy the selected change from any other pane into this one");
-                    });
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    let name = ui.add(egui::Label::new(RichText::new(&label).size(12.0).strong().color(ink(pane_color(pane)))).sense(Sense::click()).truncate());
+                    if name.on_hover_text(path.unwrap_or_else(|| label.clone())).clicked() { self.workspace_mut().focused_pane = pane; }
                 });
             });
             let body = Rect::from_min_max(Pos2::new(rect.left() + 1.0, header.bottom()), rect.max - Vec2::splat(1.0));
@@ -566,7 +576,7 @@ impl QiffApp {
                         ui.set_height(34.0); // fixed row height so show_rows only builds visible entries
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(format!("{:02}", change.index + 1)).size(11.0).strong().color(if current { ink(ACCENT) } else { muted() }));
-                            ui.label(RichText::new(format!("{} lines", change.count)).size(10.0).color(muted()));
+                            ui.label(RichText::new(format!("{} line{}", change.count, if change.count == 1 { "" } else { "s" })).size(10.0).color(muted()));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| { for (index, present) in change.panes.iter().enumerate().rev() {
                                 let (rect, _) = ui.allocate_exact_size(Vec2::splat(9.0), Sense::hover());
                                 ui.painter().circle_filled(rect.center(), 3.0, if *present { pane_color(index) } else { border() });
@@ -583,7 +593,7 @@ impl QiffApp {
 
     /// One tree for all folders (folders fold), one state column per input. Only visible rows are built.
     fn folder_workspace(&mut self, ui: &mut egui::Ui) {
-        let (mut toggle, mut select, mut open, mut fold_all) = (None, None, false, None);
+        let (mut toggle, mut select, mut open) = (None, None, false);
         {
             let workspace = &self.workspaces[self.active];
             let View::Folders { roots, entries } = &workspace.view else { return };
@@ -595,14 +605,7 @@ impl QiffApp {
                 for (index, (root, name)) in roots.iter().zip(&names).enumerate() {
                     ui.label(RichText::new(name).size(12.0).strong().color(ink(pane_color(index)))).on_hover_text(root.display().to_string());
                 }
-            });
-            ui.horizontal(|ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.add(theme::button("Collapse all")).on_hover_text("Fold every folder - Left arrow folds the selected one").clicked() { fold_all = Some(true); }
-                    if ui.add(theme::button("Expand all")).on_hover_text("Unfold every folder - Right arrow unfolds the selected one").clicked() { fold_all = Some(false); }
-                    let shown = if searching { format!("{} of {} items match", visible.len(), entries.len()) } else { format!("{} items", entries.len()) };
-                    ui.label(RichText::new(shown).size(11.0).color(muted()));
-                });
+                if searching { ui.label(RichText::new(format!("· {} of {} items match", visible.len(), entries.len())).size(11.0).color(muted())); }
             });
             ui.add_space(4.0);
             let (col_w, status_w, row_h) = (92.0, 120.0, 24.0);
@@ -672,11 +675,6 @@ impl QiffApp {
         let workspace = self.workspace_mut();
         if let Some(index) = select { workspace.selected_entry = Some(index); }
         if let Some(path) = toggle { if !workspace.collapsed.remove(&path) { workspace.collapsed.insert(path); } }
-        match fold_all {
-            Some(true) => if let View::Folders { entries, .. } = &workspace.view { workspace.collapsed = entries.iter().filter(|e| e.directory).map(|e| e.relative.clone()).collect(); },
-            Some(false) => workspace.collapsed.clear(),
-            None => {}
-        }
         if open { self.open_selected_entry(); }
         ui.add_space(10.0);
         ui.horizontal(|ui| {
@@ -760,12 +758,16 @@ impl QiffApp {
             let (what, verb) = match pending {
                 Pending::Close(id) => (self.workspaces.iter().find(|w| w.id == id).map_or(String::new(), |w| w.title.clone()), "closing"),
                 Pending::Reload(id) => (self.workspaces.iter().find(|w| w.id == id).map_or(String::new(), |w| w.title.clone()), "reloading"),
-                Pending::Quit => (format!("{} pane(s)", self.workspaces.iter().map(|w| w.unsaved()).sum::<usize>()), "quitting"),
+                Pending::Quit => (String::new(), "quitting"),
+            };
+            let headline = match pending {
+                Pending::Quit => match self.workspaces.iter().map(|w| w.unsaved()).sum::<usize>() { 1 => "1 pane has unsaved changes.".to_owned(), n => format!("{n} panes have unsaved changes.") },
+                _ => format!("“{what}” has unsaved changes."),
             };
             let mut answer = None;
             egui::Window::new("Unsaved changes").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).order(egui::Order::Foreground).show(ctx, |ui| {
                 ui.set_min_width(380.0);
-                ui.label(RichText::new(format!("{what} has changes that are not saved.")).size(13.0).color(text()));
+                ui.label(RichText::new(headline).size(13.0).color(text()));
                 ui.label(RichText::new(format!("Save them before {verb}?")).size(12.0).color(muted()));
                 ui.add_space(14.0);
                 ui.horizontal(|ui| {

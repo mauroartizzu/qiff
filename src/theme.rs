@@ -62,14 +62,15 @@ pub fn configure(ctx: &egui::Context, light: bool) {
     style.visuals.window_stroke = Stroke::new(1.0_f32, border());
     style.visuals.window_corner_radius = egui::CornerRadius::same(14);
     style.visuals.menu_corner_radius = egui::CornerRadius::same(10);
-    style.visuals.widgets.noninteractive.corner_radius = egui::CornerRadius::same(7);
-    style.visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(7);
-    style.visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(7);
-    style.visuals.widgets.active.corner_radius = egui::CornerRadius::same(7);
+    // Small radius for checkboxes / text fields (7 made checkboxes look like radio buttons); buttons set RADIUS.
+    for widget in [&mut style.visuals.widgets.noninteractive, &mut style.visuals.widgets.inactive, &mut style.visuals.widgets.hovered, &mut style.visuals.widgets.active, &mut style.visuals.widgets.open] {
+        widget.corner_radius = egui::CornerRadius::same(4);
+    }
+    style.visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, ACCENT);
     style.text_styles = [
         (TextStyle::Body, FontId::new(13.0, FontFamily::Proportional)),
         (TextStyle::Button, FontId::new(12.0, FontFamily::Proportional)),
-        (TextStyle::Heading, FontId::new(22.0, FontFamily::Proportional)),
+        (TextStyle::Heading, FontId::new(15.0, FontFamily::Proportional)), // dialog titles
         (TextStyle::Monospace, FontId::new(12.5, FontFamily::Monospace)),
         (TextStyle::Small, FontId::new(10.5, FontFamily::Proportional)),
     ].into();
@@ -83,14 +84,32 @@ pub fn pane_color(index: usize) -> Color32 {
 }
 pub fn pane_letter(index: usize) -> char { (b'A' + index.min(3) as u8) as char }
 
+/// Every button shares one shape: bordered, RADIUS corners, BUTTON_H tall.
+pub const RADIUS: f32 = 6.0;
+pub const BUTTON_H: f32 = 28.0;
+
 pub fn button(label: impl Into<egui::WidgetText>) -> egui::Button<'static> {
-    egui::Button::new(label).fill(raised()).stroke(Stroke::new(1.0_f32, border()))
+    egui::Button::new(label).fill(raised()).stroke(Stroke::new(1.0_f32, border())).corner_radius(RADIUS).min_size(egui::Vec2::new(0.0, BUTTON_H))
 }
 pub fn primary(label: impl Into<egui::WidgetText>) -> egui::Button<'static> {
-    egui::Button::new(label.into().color(color(0x1b1630))).fill(ACCENT).stroke(Stroke::new(1.0_f32, ACCENT)).corner_radius(8.0)
+    egui::Button::new(label.into().color(color(0x1b1630))).fill(ACCENT).stroke(Stroke::new(1.0_f32, ACCENT.lerp_to_gamma(Color32::BLACK, 0.15))).corner_radius(RADIUS).min_size(egui::Vec2::new(0.0, BUTTON_H))
 }
 pub fn icon(label: impl Into<egui::WidgetText>) -> egui::Button<'static> {
-    egui::Button::new(label).fill(raised()).stroke(Stroke::new(1.0_f32, border()))
+    button(label).min_size(egui::Vec2::new(30.0, BUTTON_H))
+}
+/// On/off option drawn as a bordered chip, so toolbars hold one kind of control.
+pub fn toggle(ui: &mut egui::Ui, on: &mut bool, label: &str) -> egui::Response {
+    let text = egui::RichText::new(label).color(if *on { text() } else { muted() });
+    let button = egui::Button::new(text).fill(if *on { ACCENT.gamma_multiply(0.22) } else { Color32::TRANSPARENT })
+        .stroke(Stroke::new(1.0_f32, if *on { ACCENT } else { border() })).corner_radius(RADIUS).min_size(egui::Vec2::new(0.0, BUTTON_H));
+    let mut response = ui.add(button);
+    if response.clicked() { *on = !*on; response.mark_changed(); }
+    response
+}
+/// Compact spacing for buttons inside 30 px pane headers.
+pub fn compact(ui: &mut egui::Ui) {
+    ui.spacing_mut().button_padding = egui::Vec2::new(8.0, 2.0);
+    ui.style_mut().text_styles.insert(TextStyle::Button, FontId::new(11.0, FontFamily::Proportional));
 }
 pub fn pill(ui: &mut egui::Ui, label: &str, tint: Color32) {
     egui::Frame::new().fill(tint.gamma_multiply(0.15)).corner_radius(9.0).inner_margin(egui::Margin::symmetric(8, 3)).show(ui, |ui| {

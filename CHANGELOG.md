@@ -6,6 +6,13 @@ The release workflow publishes the section matching the pushed tag as the GitHub
 
 ## [Unreleased]
 
+### Changed
+- One visual language for controls: every button is bordered with the same corners and height; toolbar options (Wrap lines, Ignore blank lines, Overview, Changes only) are toggle chips instead of round checkboxes; rail buttons match.
+- Pane headers no longer overflow: Take… and Save are compact and the file name truncates instead of pushing them out.
+- Block buttons (← ✕ →) show the arrow cursor instead of the text cursor.
+- Folder view: Expand / Collapse all and the item count moved into the toolbar, freeing a row.
+- Start screen: mascot on the brand purple card (it vanished on the light theme), no stray Reload button; smaller dialog titles and clearer unsaved-changes wording.
+
 ### Fixed
 - Ctrl+Z works while a pane's editor has focus. Block actions and typing share one undo history (typing grouped by pauses), with redo on Ctrl+Shift+Z / Ctrl+Y and a Redo button.
 
