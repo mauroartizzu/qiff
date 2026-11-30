@@ -19,6 +19,7 @@ The release workflow publishes the section matching the pushed tag as the GitHub
 - Undo and redo keep working inside the Find box, and shortcuts do nothing while a question dialog is open. (B17)
 - Block copy/delete can no longer edit the wrong lines when you copy right after typing: actions on an out-of-date comparison are refused and the comparison refreshed. (B06)
 - Reload no longer loses edits when a file cannot be read (nothing is replaced unless every file loads), and *Reload, Don't save* can be undone. Reload keeps Ignore blank lines / Ignore line endings, the overview setting, the selected change and the tab title. (B07, B08)
+- Folder comparison: a file and a folder with the same name show *Type mismatch* instead of "Same"; the status column says which inputs agree ("D differs", "Two variants: A B | C D", "Only in C"); a plain file named `target` or `node_modules` is no longer skipped (only folders are hidden, the list is editable under *Hidden folders* and the count is shown); symbolic links are listed, never followed; one unreadable entry no longer aborts the scan, it is counted instead. (B11, B12, B13, B14)
 
 ### Changed
 - Internal: CI checks `cargo fmt` and `clippy -D warnings`; the UI code is split into real modules (`app/`, `ui/`); byte-exact test fixtures and property tests for the comparison engine. No behaviour change.

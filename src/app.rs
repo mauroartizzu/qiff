@@ -250,6 +250,8 @@ mod ui_tests {
                     4
                 ],
                 sizes: vec![None; 4],
+                groups: vec![None; 4],
+                links: vec![None; 4],
             })
             .collect();
         app.workspace_mut().view = View::Folders {

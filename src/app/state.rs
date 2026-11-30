@@ -108,10 +108,14 @@ impl QiffApp {
                                 ignore_eol: job.ignore_eol,
                             },
                         ))),
-                        model::JobKind::Folders(paths) => {
-                            diff::compare_directories(&paths, job.ignore_blank)
-                                .map(Computed::Folders)
-                                .map_err(|e| format!("Couldn't scan this folder: {e}"))
+                        model::JobKind::Folders(paths, hidden_dirs) => {
+                            Ok(Computed::Folders(diff::scan_directories(
+                                &paths,
+                                &diff::ScanOptions {
+                                    ignore_blank: job.ignore_blank,
+                                    hidden_dirs,
+                                },
+                            )))
                         }
                     };
                     if result_tx
@@ -196,7 +200,10 @@ impl QiffApp {
                             *old = comparison;
                         }
                     }
-                    Ok(Computed::Folders(entries)) => {
+                    Ok(Computed::Folders(scan)) => {
+                        workspace.scan_hidden = scan.hidden;
+                        workspace.scan_errors = scan.errors;
+                        let entries = scan.entries;
                         if let View::Folders { entries: old, .. } = &mut workspace.view {
                             // First scan: start with every folder folded so four big trees stay navigable.
                             if old.is_empty() {

@@ -1,4 +1,4 @@
-use crate::diff::{compare, Entry, EntryState, FileComparison};
+use crate::diff::{compare, Entry, EntryState, FileComparison, Scan};
 use crate::text::{self, Format};
 use std::{collections::HashSet, path::PathBuf, sync::mpsc::Sender};
 
@@ -128,6 +128,11 @@ pub struct Workspace {
     pub error: Option<String>,
     /// Folder view: relative paths of collapsed directories.
     pub collapsed: HashSet<String>,
+    /// Folder names left out of a folder scan (files with these names are still listed).
+    pub hidden_dirs: Vec<String>,
+    /// How many folders the scan skipped, and what could not be read.
+    pub scan_hidden: usize,
+    pub scan_errors: Vec<String>,
     /// Undo history for block actions and typing: (pane, text before, description).
     pub undo: Vec<(usize, String, String)>,
     pub redo: Vec<(usize, String, String)>,
@@ -171,6 +176,12 @@ impl Workspace {
             query: String::new(),
             error: None,
             collapsed: HashSet::new(),
+            hidden_dirs: crate::diff::DEFAULT_HIDDEN_DIRS
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect(),
+            scan_hidden: 0,
+            scan_errors: Vec::new(),
             undo: Vec::new(),
             redo: Vec::new(),
             last_edit: (f64::NEG_INFINITY, 0),
@@ -322,7 +333,7 @@ impl Workspace {
             View::Folders { roots, .. } => Job {
                 id: self.id,
                 generation: self.generation,
-                kind: JobKind::Folders(roots.clone()),
+                kind: JobKind::Folders(roots.clone(), self.hidden_dirs.clone()),
                 ignore_blank: self.ignore_blank,
                 ignore_eol: self.ignore_eol,
             },
@@ -340,7 +351,7 @@ pub struct Job {
 }
 pub enum JobKind {
     Files(Vec<String>),
-    Folders(Vec<PathBuf>),
+    Folders(Vec<PathBuf>, Vec<String>),
 }
 pub struct JobResult {
     pub id: u64,
@@ -349,7 +360,7 @@ pub struct JobResult {
 }
 pub enum Computed {
     Files(FileComparison),
-    Folders(Vec<Entry>),
+    Folders(Scan),
 }
 
 pub fn from_paths(id: u64, paths: Vec<PathBuf>) -> Result<Workspace, String> {
@@ -385,6 +396,12 @@ pub fn from_paths(id: u64, paths: Vec<PathBuf>) -> Result<Workspace, String> {
             query: String::new(),
             error: None,
             collapsed: HashSet::new(),
+            hidden_dirs: crate::diff::DEFAULT_HIDDEN_DIRS
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect(),
+            scan_hidden: 0,
+            scan_errors: Vec::new(),
             undo: Vec::new(),
             redo: Vec::new(),
             last_edit: (f64::NEG_INFINITY, 0),
@@ -419,6 +436,12 @@ pub fn from_paths(id: u64, paths: Vec<PathBuf>) -> Result<Workspace, String> {
         query: String::new(),
         error: None,
         collapsed: HashSet::new(),
+        hidden_dirs: crate::diff::DEFAULT_HIDDEN_DIRS
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect(),
+        scan_hidden: 0,
+        scan_errors: Vec::new(),
         undo: Vec::new(),
         redo: Vec::new(),
         last_edit: (f64::NEG_INFINITY, 0),
@@ -438,6 +461,7 @@ pub fn reload_workspace(old: &Workspace) -> Result<Workspace, String> {
     new.changes_only = old.changes_only;
     new.query = old.query.clone();
     new.collapsed = old.collapsed.clone();
+    new.hidden_dirs = old.hidden_dirs.clone();
     new.show_map = old.show_map;
     new.selected_change = old.selected_change;
     new.selected_entry = old.selected_entry;
@@ -999,6 +1023,8 @@ mod tests {
                 2
             ],
             sizes: vec![None; 2],
+            groups: vec![None; 2],
+            links: vec![None; 2],
         };
         let entries = [
             entry("src", true, false),

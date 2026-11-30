@@ -240,6 +240,35 @@ impl QiffApp {
                         self.workspace_mut().changes_only = changes_only;
                     }
                     ui.add_space(6.0);
+                    let mut hidden = self.workspace().hidden_dirs.join(", ");
+                    let mut rescan = false;
+                    ui.menu_button("Hidden folders", |ui| {
+                        ui.label(
+                            RichText::new("Folders with these names are not scanned (comma separated). Files with these names are still compared.")
+                                .size(11.0)
+                                .color(muted()),
+                        );
+                        let edit = ui.add(egui::TextEdit::singleline(&mut hidden).desired_width(260.0));
+                        let defaults = qiff::diff::DEFAULT_HIDDEN_DIRS.join(", ");
+                        if ui.add(theme::button("Reset to default")).clicked() {
+                            hidden = defaults;
+                            rescan = true;
+                        }
+                        if edit.lost_focus() {
+                            rescan = true;
+                        }
+                    });
+                    if rescan {
+                        let names: Vec<String> = hidden
+                            .split(',')
+                            .map(|n| n.trim().to_owned())
+                            .filter(|n| !n.is_empty())
+                            .collect();
+                        if names != self.workspace().hidden_dirs {
+                            self.workspace_mut().hidden_dirs = names;
+                            self.schedule();
+                        }
+                    }
                     let workspace = self.workspace_mut();
                     if ui
                         .add(theme::button("Collapse all"))

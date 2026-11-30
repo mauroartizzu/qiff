@@ -306,6 +306,14 @@ impl QiffApp {
             );
             return;
         }
+        if entry.links.iter().any(Option::is_some) {
+            let message = format!(
+                "{} is a symbolic link; qiff lists links but does not follow them.",
+                entry.relative
+            );
+            self.toast(message);
+            return;
+        }
         let paths: Vec<_> = roots
             .iter()
             .map(|root| root.join(&entry.relative))

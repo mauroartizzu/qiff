@@ -631,7 +631,12 @@ pub enum EntryState {
     Modified,
     Added,
     Conflict,
+    /// This path is a file in one input and a folder (or link) in another.
+    TypeMismatch,
+    /// The entry could not be read; see [`Scan::errors`].
+    Unreadable,
 }
+
 #[derive(Clone, Debug)]
 pub struct Entry {
     pub path: PathBuf,
@@ -639,52 +644,265 @@ pub struct Entry {
     pub directory: bool,
     pub states: Vec<EntryState>,
     pub sizes: Vec<Option<u64>>,
+    /// Which inputs have identical content: equal ids agree, `None` where the entry is missing,
+    /// is a folder, or could not be read.
+    pub groups: Vec<Option<u8>>,
+    /// Where a symbolic link points, per input (links are listed, never followed).
+    pub links: Vec<Option<String>>,
+}
+
+impl Entry {
+    /// One line saying which inputs agree: "All equal", "D differs", "Two variants: A B | C D",
+    /// "Only in C", "Type mismatch"... `labels` names the inputs (A, B, C, D).
+    pub fn summary(&self, labels: &[String]) -> String {
+        let name = |i: usize| labels.get(i).cloned().unwrap_or_else(|| i.to_string());
+        let list = |ids: &[usize]| ids.iter().map(|i| name(*i)).collect::<Vec<_>>().join(" ");
+        let present: Vec<usize> = (0..self.states.len())
+            .filter(|i| self.states[*i] != EntryState::Added)
+            .collect();
+        let missing: Vec<usize> = (0..self.states.len())
+            .filter(|i| self.states[*i] == EntryState::Added)
+            .collect();
+        if self.states.contains(&EntryState::TypeMismatch) {
+            return "Type mismatch".into();
+        }
+        if self.states.contains(&EntryState::Unreadable) {
+            return "Unreadable".into();
+        }
+        if present.len() == 1 && !missing.is_empty() {
+            return format!("Only in {}", name(present[0]));
+        }
+        let variants = if self.directory {
+            let dirty = self.states.contains(&EntryState::Modified);
+            if missing.is_empty() && !dirty {
+                "Identical".to_owned()
+            } else if missing.is_empty() {
+                "Contains changes".to_owned()
+            } else {
+                String::new()
+            }
+        } else {
+            let mut classes: Vec<(u8, Vec<usize>)> = Vec::new();
+            for i in &present {
+                let Some(g) = self.groups[*i] else { continue };
+                match classes.iter_mut().find(|(id, _)| *id == g) {
+                    Some((_, members)) => members.push(*i),
+                    None => classes.push((g, vec![*i])),
+                }
+            }
+            match classes.len() {
+                0 | 1 => {
+                    if missing.is_empty() {
+                        "All equal".to_owned()
+                    } else {
+                        format!("Equal in {}", list(&present))
+                    }
+                }
+                2 if classes.iter().any(|(_, m)| m.len() == 1) && present.len() > 2 => {
+                    let odd = classes
+                        .iter()
+                        .find(|(_, m)| m.len() == 1)
+                        .map(|(_, m)| m[0])
+                        .unwrap_or(0);
+                    format!("{} differs", name(odd))
+                }
+                n => {
+                    let words = ["Two", "Three", "Four"];
+                    let groups = classes
+                        .iter()
+                        .map(|(_, m)| list(m))
+                        .collect::<Vec<_>>()
+                        .join(" | ");
+                    format!(
+                        "{} variants: {groups}",
+                        words.get(n - 2).copied().unwrap_or("Many")
+                    )
+                }
+            }
+        };
+        if missing.is_empty() || variants.is_empty() {
+            if variants.is_empty() {
+                format!("Missing in {}", list(&missing))
+            } else {
+                variants
+            }
+        } else {
+            format!("{variants}; missing in {}", list(&missing))
+        }
+    }
+}
+
+/// Folder names left out of a scan unless the user changes the list.
+pub const DEFAULT_HIDDEN_DIRS: [&str; 6] = [
+    ".git",
+    ".svn",
+    ".hg",
+    "target",
+    "node_modules",
+    "__pycache__",
+];
+
+#[derive(Clone, Debug)]
+pub struct ScanOptions {
+    pub ignore_blank: bool,
+    /// Folders with these names are skipped. Files with these names are still listed.
+    pub hidden_dirs: Vec<String>,
+}
+
+impl Default for ScanOptions {
+    fn default() -> Self {
+        ScanOptions {
+            ignore_blank: false,
+            hidden_dirs: DEFAULT_HIDDEN_DIRS
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect(),
+        }
+    }
+}
+
+/// The result of scanning folders: entries in tree order, what was left out, and what failed.
+#[derive(Clone, Debug, Default)]
+pub struct Scan {
+    pub entries: Vec<Entry>,
+    /// Folders skipped because of [`ScanOptions::hidden_dirs`].
+    pub hidden: usize,
+    /// One message per entry that could not be read; the scan carries on without it.
+    pub errors: Vec<String>,
 }
 
 pub fn compare_directories(roots: &[PathBuf], ignore_blank: bool) -> io::Result<Vec<Entry>> {
-    let mut paths = BTreeMap::<String, Vec<Option<PathBuf>>>::new();
+    Ok(scan_directories(
+        roots,
+        &ScanOptions {
+            ignore_blank,
+            ..ScanOptions::default()
+        },
+    )
+    .entries)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Kind {
+    Dir,
+    File,
+    Link(String),
+}
+
+pub fn scan_directories(roots: &[PathBuf], options: &ScanOptions) -> Scan {
+    let mut scan = Scan::default();
+    let mut paths = BTreeMap::<String, Vec<Option<(PathBuf, Kind)>>>::new();
     for (pane, root) in roots.iter().enumerate() {
-        walk(root, root, pane, roots.len(), &mut paths)?;
+        walk(
+            root,
+            root,
+            pane,
+            roots.len(),
+            options,
+            &mut paths,
+            &mut scan,
+        );
     }
     let mut result = Vec::new();
     for (relative, locations) in paths {
+        let present: Vec<bool> = locations.iter().map(Option::is_some).collect();
+        let all_present = present.iter().all(|v| *v);
         let full: Vec<PathBuf> = locations
             .iter()
             .enumerate()
-            .map(|(p, path)| path.clone().unwrap_or_else(|| roots[p].join(&relative)))
+            .map(|(p, loc)| {
+                loc.as_ref()
+                    .map_or_else(|| roots[p].join(&relative), |(path, _)| path.clone())
+            })
             .collect();
-        let present: Vec<bool> = locations.iter().map(Option::is_some).collect();
-        let directory = locations.iter().flatten().any(|p| p.is_dir());
-        let mut states = Vec::new();
-        let mut sizes = Vec::new();
-        for (pane, path) in full.iter().enumerate() {
-            sizes.push(if present[pane] && !directory {
-                fs::metadata(path).ok().map(|m| m.len())
-            } else {
-                None
-            });
-            if !present[pane] {
-                states.push(EntryState::Added);
-                continue;
+        let kinds: Vec<Option<&Kind>> = locations
+            .iter()
+            .map(|l| l.as_ref().map(|(_, k)| k))
+            .collect();
+        let first = kinds.iter().flatten().next().copied();
+        let directory = kinds.iter().flatten().any(|k| **k == Kind::Dir);
+        let links: Vec<Option<String>> = kinds
+            .iter()
+            .map(|k| match k {
+                Some(Kind::Link(t)) => Some(t.clone()),
+                _ => None,
+            })
+            .collect();
+        let n = roots.len();
+        let mut states = vec![EntryState::Added; n];
+        let mut sizes = vec![None; n];
+        let mut groups: Vec<Option<u8>> = vec![None; n];
+        let same_kind = |a: &Kind, b: &Kind| {
+            matches!(
+                (a, b),
+                (Kind::Dir, Kind::Dir) | (Kind::File, Kind::File) | (Kind::Link(_), Kind::Link(_))
+            )
+        };
+        if kinds
+            .iter()
+            .flatten()
+            .any(|k| !same_kind(k, first.expect("at least one is present")))
+        {
+            for pane in (0..n).filter(|p| present[*p]) {
+                states[pane] = EntryState::TypeMismatch;
             }
-            if directory {
-                states.push(if present.iter().all(|v| *v) {
+        } else if directory {
+            for pane in (0..n).filter(|p| present[*p]) {
+                states[pane] = if all_present {
                     EntryState::Same
                 } else {
                     EntryState::Modified
-                });
-                continue;
+                };
             }
-            let same = (0..full.len())
-                .filter(|other| present[*other])
-                .all(|other| files_same(path, &full[other], ignore_blank).unwrap_or(false));
-            states.push(if same && present.iter().all(|v| *v) {
-                EntryState::Same
-            } else if !same && present.iter().all(|v| *v) {
-                EntryState::Conflict
-            } else {
-                EntryState::Modified
-            });
+        } else {
+            let mut next_group = 0u8;
+            let mut unreadable = vec![false; n];
+            for pane in (0..n).filter(|p| present[*p]) {
+                if matches!(kinds[pane], Some(Kind::File)) {
+                    sizes[pane] = fs::metadata(&full[pane]).ok().map(|m| m.len());
+                }
+                // Join the group of the first earlier input with equal content.
+                let mut joined = None;
+                for other in (0..pane).filter(|o| present[*o] && !unreadable[*o]) {
+                    let equal = match (kinds[pane], kinds[other]) {
+                        (Some(Kind::Link(a)), Some(Kind::Link(b))) => Ok(a == b),
+                        _ => files_same(&full[pane], &full[other], options.ignore_blank),
+                    };
+                    match equal {
+                        Ok(true) => {
+                            joined = groups[other];
+                            break;
+                        }
+                        Ok(false) => {}
+                        Err(e) => {
+                            scan.errors.push(format!("{}: {e}", full[pane].display()));
+                            unreadable[pane] = true;
+                            break;
+                        }
+                    }
+                }
+                if unreadable[pane] {
+                    states[pane] = EntryState::Unreadable;
+                } else {
+                    groups[pane] = Some(joined.unwrap_or_else(|| {
+                        next_group += 1;
+                        next_group - 1
+                    }));
+                }
+            }
+            let classes: std::collections::HashSet<u8> = groups.iter().flatten().copied().collect();
+            for pane in 0..n {
+                if !present[pane] || states[pane] != EntryState::Added {
+                    continue;
+                }
+                states[pane] = if classes.len() <= 1 && all_present {
+                    EntryState::Same
+                } else if classes.len() > 1 && all_present {
+                    EntryState::Conflict
+                } else {
+                    EntryState::Modified
+                };
+            }
         }
         result.push(Entry {
             path: full[0].clone(),
@@ -692,15 +910,21 @@ pub fn compare_directories(roots: &[PathBuf], ignore_blank: bool) -> io::Result<
             directory,
             states,
             sizes,
+            groups,
+            links,
         });
     }
     // A folder that contains any difference is itself changed.
-    let dirty: std::collections::HashSet<&str> = result
+    let dirty: std::collections::HashSet<String> = result
         .iter()
         .filter(|e| !e.directory && e.states.iter().any(|s| *s != EntryState::Same))
-        .flat_map(|e| e.relative.match_indices('/').map(|(i, _)| &e.relative[..i]))
+        .flat_map(|e| {
+            e.relative
+                .match_indices('/')
+                .map(|(i, _)| e.relative[..i].to_owned())
+                .collect::<Vec<_>>()
+        })
         .collect();
-    let dirty: std::collections::HashSet<String> = dirty.into_iter().map(str::to_owned).collect();
     for entry in result
         .iter_mut()
         .filter(|e| e.directory && dirty.contains(&e.relative))
@@ -713,7 +937,8 @@ pub fn compare_directories(roots: &[PathBuf], ignore_blank: bool) -> io::Result<
     }
     // Tree order: each folder directly followed by its contents, folders before files.
     result.sort_by(|a, b| tree_key(a).cmp(&tree_key(b)));
-    Ok(result)
+    scan.entries = result;
+    scan
 }
 
 fn tree_key(entry: &Entry) -> Vec<(bool, &str)> {
@@ -731,26 +956,53 @@ fn walk(
     current: &Path,
     pane: usize,
     roots_len: usize,
-    paths: &mut BTreeMap<String, Vec<Option<PathBuf>>>,
-) -> io::Result<()> {
-    let mut entries: Vec<_> = fs::read_dir(current)?.filter_map(Result::ok).collect();
+    options: &ScanOptions,
+    paths: &mut BTreeMap<String, Vec<Option<(PathBuf, Kind)>>>,
+    scan: &mut Scan,
+) {
+    let listing = match fs::read_dir(current) {
+        Ok(listing) => listing,
+        Err(e) => {
+            scan.errors.push(format!("{}: {e}", current.display()));
+            return;
+        }
+    };
+    let mut entries = Vec::new();
+    for entry in listing {
+        match entry {
+            Ok(entry) => entries.push(entry),
+            Err(e) => scan.errors.push(format!("{}: {e}", current.display())),
+        }
+    }
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
-        if matches!(
-            name.as_str(),
-            ".git" | ".svn" | ".hg" | "target" | "node_modules" | "__pycache__"
-        ) {
+        let file_type = match fs::symlink_metadata(&path) {
+            Ok(m) => m.file_type(),
+            Err(e) => {
+                scan.errors.push(format!("{}: {e}", path.display()));
+                continue;
+            }
+        };
+        let kind = if file_type.is_symlink() {
+            let target = fs::read_link(&path).map_or_else(
+                |e| format!("(unreadable: {e})"),
+                |t| t.display().to_string(),
+            );
+            Kind::Link(target)
+        } else if file_type.is_dir() {
+            // Name rules only hide folders: a plain file called `target` is still compared.
+            if options.hidden_dirs.contains(&name) {
+                scan.hidden += 1;
+                continue;
+            }
+            Kind::Dir
+        } else if file_type.is_file() {
+            Kind::File
+        } else {
             continue;
-        }
-        let file_type = fs::symlink_metadata(&path)?.file_type();
-        if file_type.is_symlink() {
-            continue;
-        }
-        if !file_type.is_dir() && !file_type.is_file() {
-            continue;
-        }
+        };
         let relative = path
             .strip_prefix(root)
             .unwrap_or(&path)
@@ -758,12 +1010,12 @@ fn walk(
             .replace('\\', "/");
         let slots = paths.entry(relative).or_default();
         slots.resize(roots_len, None);
-        slots[pane] = Some(path.clone());
-        if file_type.is_dir() {
-            walk(root, &path, pane, roots_len, paths)?;
+        let descend = kind == Kind::Dir;
+        slots[pane] = Some((path.clone(), kind));
+        if descend {
+            walk(root, &path, pane, roots_len, options, paths, scan);
         }
     }
-    Ok(())
 }
 
 fn files_same(a: &Path, b: &Path, ignore_blank: bool) -> io::Result<bool> {
@@ -1096,6 +1348,160 @@ mod tests {
         assert!(!c.matches_texts(&["a\r\nb\n"]), "wrong pane count");
         assert!(compare(&["".into(), "".into()], false).matches_texts(&["", ""]));
         assert!(!FileComparison::default().matches_texts(&["x", "y"]));
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("qiff-scan-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn four(root: &Path) -> Vec<PathBuf> {
+        let roots: Vec<PathBuf> = ["a", "b", "c", "d"].iter().map(|n| root.join(n)).collect();
+        for r in &roots {
+            fs::create_dir_all(r).unwrap();
+        }
+        roots
+    }
+
+    fn letters() -> Vec<String> {
+        ["A", "B", "C", "D"].iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_file_and_a_folder_with_the_same_name_are_a_type_mismatch() {
+        // B11: this used to read "Same".
+        let root = scratch("mismatch");
+        let roots = four(&root);
+        fs::write(roots[0].join("x"), "file").unwrap();
+        fs::create_dir(roots[1].join("x")).unwrap();
+        let scan = scan_directories(&roots, &ScanOptions::default());
+        let entry = scan.entries.iter().find(|e| e.relative == "x").unwrap();
+        assert_eq!(entry.states[..2], [EntryState::TypeMismatch; 2]);
+        assert_eq!(entry.states[2], EntryState::Added);
+        assert_eq!(entry.summary(&letters()), "Type mismatch");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn status_says_which_versions_agree() {
+        // B12: three equal and one different used to read "Differs" for all four.
+        let root = scratch("groups");
+        let roots = four(&root);
+        let write = |name: &str, texts: [&str; 4]| {
+            for (r, t) in roots.iter().zip(texts) {
+                fs::write(r.join(name), t).unwrap();
+            }
+        };
+        write("equal", ["x", "x", "x", "x"]);
+        write("odd", ["x", "x", "x", "y"]);
+        write("pairs", ["x", "x", "y", "y"]);
+        write("three", ["x", "y", "z", "x"]);
+        fs::write(roots[2].join("solo"), "x").unwrap();
+        let scan = scan_directories(&roots, &ScanOptions::default());
+        let say = |n: &str| {
+            scan.entries
+                .iter()
+                .find(|e| e.relative == n)
+                .unwrap()
+                .summary(&letters())
+        };
+        assert_eq!(say("equal"), "All equal");
+        assert_eq!(say("odd"), "D differs");
+        assert_eq!(say("pairs"), "Two variants: A B | C D");
+        assert_eq!(say("three"), "Three variants: A D | B | C");
+        assert_eq!(say("solo"), "Only in C");
+        let odd = scan.entries.iter().find(|e| e.relative == "odd").unwrap();
+        assert_eq!(odd.groups, [Some(0), Some(0), Some(0), Some(1)]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn name_rules_hide_folders_only_and_are_counted() {
+        // B13: a plain file called `target` was skipped too, silently.
+        let root = scratch("hidden");
+        let roots = four(&root);
+        for r in &roots {
+            fs::write(r.join("target"), "a file").unwrap();
+            fs::create_dir(r.join("node_modules")).unwrap();
+            fs::write(r.join("node_modules/dep.js"), "x").unwrap();
+            fs::create_dir(r.join("src")).unwrap();
+        }
+        let scan = scan_directories(&roots, &ScanOptions::default());
+        let names: Vec<_> = scan.entries.iter().map(|e| e.relative.as_str()).collect();
+        assert_eq!(
+            names,
+            ["src", "target"],
+            "the file named target is listed, the folder is not"
+        );
+        assert_eq!(scan.hidden, 4);
+        let all = scan_directories(
+            &roots,
+            &ScanOptions {
+                hidden_dirs: vec![],
+                ..ScanOptions::default()
+            },
+        );
+        assert!(all
+            .entries
+            .iter()
+            .any(|e| e.relative == "node_modules/dep.js"));
+        assert_eq!(all.hidden, 0);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_are_listed_with_their_targets_and_loops_are_not_followed() {
+        use std::os::unix::fs::symlink;
+        let root = scratch("links");
+        let roots = four(&root);
+        for r in &roots {
+            fs::create_dir(r.join("dir")).unwrap();
+            symlink(r.join("dir"), r.join("dir/loop")).unwrap(); // points at its own parent
+            symlink("shared-target", r.join("link")).unwrap();
+        }
+        symlink("different", roots[3].join("link2")).unwrap();
+        let scan = scan_directories(&roots, &ScanOptions::default());
+        let link = scan.entries.iter().find(|e| e.relative == "link").unwrap();
+        assert_eq!(link.links[0].as_deref(), Some("shared-target"));
+        assert_eq!(link.summary(&letters()), "All equal");
+        assert!(
+            scan.entries.iter().any(|e| e.relative == "dir/loop"),
+            "the loop is a leaf entry"
+        );
+        assert!(scan.errors.is_empty(), "{:?}", scan.errors);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn one_unreadable_entry_does_not_abort_the_scan() {
+        // B14: `?` used to end the whole scan at the first error.
+        use std::os::unix::fs::PermissionsExt;
+        let root = scratch("unreadable");
+        let roots = four(&root);
+        for r in &roots {
+            fs::write(r.join("ok.txt"), "fine").unwrap();
+        }
+        let locked = roots[0].join("locked");
+        fs::create_dir(&locked).unwrap();
+        fs::write(locked.join("inside"), "x").unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        let scan = scan_directories(&roots, &ScanOptions::default());
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        if fs::read_dir(&locked).is_ok() && scan.errors.is_empty() {
+            // Running as root: permissions are not enforced, nothing to check.
+            fs::remove_dir_all(root).unwrap();
+            return;
+        }
+        assert_eq!(scan.errors.len(), 1, "{:?}", scan.errors);
+        assert!(
+            scan.entries.iter().any(|e| e.relative == "ok.txt"),
+            "the rest is still listed"
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

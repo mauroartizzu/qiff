@@ -35,6 +35,33 @@ impl QiffApp {
                     )
                     .on_hover_text(root.display().to_string());
                 }
+                if workspace.scan_hidden > 0 {
+                    ui.label(
+                        RichText::new(format!("· {} folders hidden", workspace.scan_hidden))
+                            .size(11.0)
+                            .color(muted()),
+                    )
+                    .on_hover_text(format!(
+                        "Folders named {} are not scanned. Change the list under Hidden folders.",
+                        workspace.hidden_dirs.join(", ")
+                    ));
+                }
+                if !workspace.scan_errors.is_empty() {
+                    ui.label(
+                        RichText::new(format!("· {} unreadable", workspace.scan_errors.len()))
+                            .size(11.0)
+                            .color(ink(AMBER)),
+                    )
+                    .on_hover_text(
+                        workspace
+                            .scan_errors
+                            .iter()
+                            .take(20)
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                    );
+                }
                 if searching {
                     ui.label(
                         RichText::new(format!(
@@ -48,7 +75,10 @@ impl QiffApp {
                 }
             });
             ui.add_space(4.0);
-            let (col_w, status_w, row_h) = (92.0, 120.0, 24.0);
+            let (col_w, status_w, row_h) = (92.0, 200.0, 24.0);
+            let letters: Vec<String> = (0..count)
+                .map(|i| char::from(b'A' + i as u8).to_string())
+                .collect();
             egui::Frame::new()
                 .fill(bg())
                 .stroke(Stroke::new(1.0_f32, border()))
@@ -203,6 +233,8 @@ impl QiffApp {
                                         EntryState::Modified => ("Changed", AMBER),
                                         EntryState::Added => ("Missing", faint()),
                                         EntryState::Conflict => ("Differs", CHANGE_FG),
+                                        EntryState::TypeMismatch => ("Type differs", CHANGE_FG),
+                                        EntryState::Unreadable => ("Unreadable", CHANGE_FG),
                                     };
                                     painter.text(
                                         Pos2::new(
@@ -215,15 +247,18 @@ impl QiffApp {
                                         ink(color),
                                     );
                                 }
-                                let (label, color) = if !differing {
-                                    ("Identical", TEAL)
+                                let label = entry.summary(&letters);
+                                let color = if !differing {
+                                    TEAL
                                 } else if missing {
-                                    ("Missing / added", ACCENT)
-                                } else if entry.directory {
-                                    ("Contains changes", AMBER)
+                                    ACCENT
                                 } else {
-                                    ("Content differs", AMBER)
+                                    AMBER
                                 };
+                                let painter = painter.with_clip_rect(Rect::from_x_y_ranges(
+                                    rect.left() + path_w + count as f32 * col_w..=rect.right(),
+                                    rect.y_range(),
+                                ));
                                 painter.text(
                                     Pos2::new(
                                         rect.left()
