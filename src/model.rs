@@ -2,7 +2,10 @@ use crate::diff::{compare, Entry, EntryState, FileComparison};
 use std::{collections::HashSet, path::PathBuf, sync::mpsc::Sender};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum InputKind { Files, Folders }
+pub enum InputKind {
+    Files,
+    Folders,
+}
 
 #[derive(Clone)]
 pub struct Pane {
@@ -14,13 +17,27 @@ pub struct Pane {
     pub checkpoint: String,
 }
 impl Pane {
-    pub fn modified(&self) -> bool { self.text != self.saved }
-    pub fn extension(&self) -> &str { self.path.as_ref().and_then(|p| p.extension()).and_then(|s| s.to_str()).unwrap_or("rs") }
+    pub fn modified(&self) -> bool {
+        self.text != self.saved
+    }
+    pub fn extension(&self) -> &str {
+        self.path
+            .as_ref()
+            .and_then(|p| p.extension())
+            .and_then(|s| s.to_str())
+            .unwrap_or("rs")
+    }
 }
 
 pub enum View {
-    Files { panes: Vec<Pane>, comparison: FileComparison },
-    Folders { roots: Vec<PathBuf>, entries: Vec<Entry> },
+    Files {
+        panes: Vec<Pane>,
+        comparison: FileComparison,
+    },
+    Folders {
+        roots: Vec<PathBuf>,
+        entries: Vec<Entry>,
+    },
 }
 
 pub struct Workspace {
@@ -51,31 +68,122 @@ pub struct Workspace {
 impl Workspace {
     pub fn demo(id: u64) -> Self {
         let texts = demo_texts();
-        let labels = ["Original", "Feature branch", "Review candidate", "Release build"];
-        let panes: Vec<_> = texts.into_iter().zip(labels).map(|(text, label)| Pane {
-            path: None, label: label.into(), saved: text.clone(), checkpoint: text.clone(), text,
-        }).collect();
-        let comparison = compare(&panes.iter().map(|p| p.text.clone()).collect::<Vec<_>>(), false);
-        Self { id, title: "settings.rs · 4 versions".into(), view: View::Files { panes, comparison }, selected_change: Some(0), selected_entry: None, scroll_to_change: false, focused_pane: 1, show_map: true, generation: 0, busy: false, last_activity: 0.0, ignore_blank: false, changes_only: false, query: String::new(), error: None, collapsed: HashSet::new(), undo: Vec::new(), redo: Vec::new(), last_edit: (f64::NEG_INFINITY, 0) }
+        let labels = [
+            "Original",
+            "Feature branch",
+            "Review candidate",
+            "Release build",
+        ];
+        let panes: Vec<_> = texts
+            .into_iter()
+            .zip(labels)
+            .map(|(text, label)| Pane {
+                path: None,
+                label: label.into(),
+                saved: text.clone(),
+                checkpoint: text.clone(),
+                text,
+            })
+            .collect();
+        let comparison = compare(
+            &panes.iter().map(|p| p.text.clone()).collect::<Vec<_>>(),
+            false,
+        );
+        Self {
+            id,
+            title: "settings.rs · 4 versions".into(),
+            view: View::Files { panes, comparison },
+            selected_change: Some(0),
+            selected_entry: None,
+            scroll_to_change: false,
+            focused_pane: 1,
+            show_map: true,
+            generation: 0,
+            busy: false,
+            last_activity: 0.0,
+            ignore_blank: false,
+            changes_only: false,
+            query: String::new(),
+            error: None,
+            collapsed: HashSet::new(),
+            undo: Vec::new(),
+            redo: Vec::new(),
+            last_edit: (f64::NEG_INFINITY, 0),
+        }
     }
 
-    pub fn kind(&self) -> InputKind { match self.view { View::Files { .. } => InputKind::Files, View::Folders { .. } => InputKind::Folders } }
-    pub fn pane_count(&self) -> usize { match &self.view { View::Files { panes, .. } => panes.len(), View::Folders { roots, .. } => roots.len() } }
-    pub fn paths(&self) -> Vec<PathBuf> { match &self.view { View::Files { panes, .. } => panes.iter().filter_map(|p| p.path.clone()).collect(), View::Folders { roots, .. } => roots.clone() } }
-    pub fn change_count(&self) -> usize { match &self.view { View::Files { comparison, .. } => comparison.changes.len(), View::Folders { entries, .. } => entries.iter().filter(|e| !e.directory && e.states.iter().any(|s| *s != crate::diff::EntryState::Same)).count() } }
-    pub fn same_count(&self) -> usize { match &self.view { View::Files { comparison, .. } => comparison.rows.iter().filter(|r| r.change.is_none()).count(), View::Folders { entries, .. } => entries.iter().filter(|e| !e.directory && e.states.iter().all(|s| *s == crate::diff::EntryState::Same)).count() } }
+    pub fn kind(&self) -> InputKind {
+        match self.view {
+            View::Files { .. } => InputKind::Files,
+            View::Folders { .. } => InputKind::Folders,
+        }
+    }
+    pub fn pane_count(&self) -> usize {
+        match &self.view {
+            View::Files { panes, .. } => panes.len(),
+            View::Folders { roots, .. } => roots.len(),
+        }
+    }
+    pub fn paths(&self) -> Vec<PathBuf> {
+        match &self.view {
+            View::Files { panes, .. } => panes.iter().filter_map(|p| p.path.clone()).collect(),
+            View::Folders { roots, .. } => roots.clone(),
+        }
+    }
+    pub fn change_count(&self) -> usize {
+        match &self.view {
+            View::Files { comparison, .. } => comparison.changes.len(),
+            View::Folders { entries, .. } => entries
+                .iter()
+                .filter(|e| {
+                    !e.directory && e.states.iter().any(|s| *s != crate::diff::EntryState::Same)
+                })
+                .count(),
+        }
+    }
+    pub fn same_count(&self) -> usize {
+        match &self.view {
+            View::Files { comparison, .. } => comparison
+                .rows
+                .iter()
+                .filter(|r| r.change.is_none())
+                .count(),
+            View::Folders { entries, .. } => entries
+                .iter()
+                .filter(|e| {
+                    !e.directory && e.states.iter().all(|s| *s == crate::diff::EntryState::Same)
+                })
+                .count(),
+        }
+    }
 
     /// Panes with edits not yet written to their file (the example has no files, so it never counts).
-    pub fn unsaved(&self) -> usize { match &self.view { View::Files { panes, .. } => panes.iter().filter(|p| p.path.is_some() && p.modified()).count(), View::Folders { .. } => 0 } }
+    pub fn unsaved(&self) -> usize {
+        match &self.view {
+            View::Files { panes, .. } => panes
+                .iter()
+                .filter(|p| p.path.is_some() && p.modified())
+                .count(),
+            View::Folders { .. } => 0,
+        }
+    }
 
     /// Record an undo step for `pane` whose text was `before`; the pane's current text becomes the new checkpoint.
     pub fn record(&mut self, pane: usize, before: String, description: String) {
-        let View::Files { panes, .. } = &mut self.view else { return; };
-        let Some(p) = panes.get_mut(pane) else { return; };
-        if p.text == before { return; }
+        let View::Files { panes, .. } = &mut self.view else {
+            return;
+        };
+        let Some(p) = panes.get_mut(pane) else {
+            return;
+        };
+        if p.text == before {
+            return;
+        }
         p.checkpoint = p.text.clone();
         self.undo.push((pane, before, description));
-        if self.undo.len() > 200 { self.undo.remove(0); } // ponytail: whole-text snapshots, bounded; diffs if memory matters
+        if self.undo.len() > 200 {
+            self.undo.remove(0);
+        } // ponytail: whole-text snapshots, bounded; diffs if memory matters
         self.redo.clear();
         self.last_edit.0 = f64::NEG_INFINITY; // the next keystroke starts a new typing step
     }
@@ -84,9 +192,15 @@ impl Workspace {
     pub fn typed(&mut self, pane: usize, now: f64) {
         let new_step = now - self.last_edit.0 > 1.0 || self.last_edit.1 != pane;
         self.last_edit = (now, pane);
-        if !new_step { return; }
-        let View::Files { panes, .. } = &mut self.view else { return; };
-        let Some(p) = panes.get_mut(pane) else { return; };
+        if !new_step {
+            return;
+        }
+        let View::Files { panes, .. } = &mut self.view else {
+            return;
+        };
+        let Some(p) = panes.get_mut(pane) else {
+            return;
+        };
         let (before, label) = (p.checkpoint.clone(), p.label.clone());
         self.record(pane, before, format!("Typing in {label}"));
         self.last_edit = (now, pane);
@@ -94,16 +208,32 @@ impl Workspace {
 
     /// Typing paused: what's in the panes now is where the next typing step starts.
     pub fn checkpoint(&mut self) {
-        if let View::Files { panes, .. } = &mut self.view { for p in panes { if p.checkpoint != p.text { p.checkpoint = p.text.clone(); } } }
+        if let View::Files { panes, .. } = &mut self.view {
+            for p in panes {
+                if p.checkpoint != p.text {
+                    p.checkpoint = p.text.clone();
+                }
+            }
+        }
     }
 
-    pub fn undo(&mut self) -> Option<String> { self.step(true) }
-    pub fn redo(&mut self) -> Option<String> { self.step(false) }
+    pub fn undo(&mut self) -> Option<String> {
+        self.step(true)
+    }
+    pub fn redo(&mut self) -> Option<String> {
+        self.step(false)
+    }
 
     fn step(&mut self, back: bool) -> Option<String> {
-        let (from, to) = if back { (&mut self.undo, &mut self.redo) } else { (&mut self.redo, &mut self.undo) };
+        let (from, to) = if back {
+            (&mut self.undo, &mut self.redo)
+        } else {
+            (&mut self.redo, &mut self.undo)
+        };
         let (pane, text, description) = from.pop()?;
-        let View::Files { panes, .. } = &mut self.view else { return None; };
+        let View::Files { panes, .. } = &mut self.view else {
+            return None;
+        };
         let p = panes.get_mut(pane)?;
         let current = std::mem::replace(&mut p.text, text);
         p.checkpoint = p.text.clone();
@@ -117,63 +247,191 @@ impl Workspace {
         self.generation += 1;
         self.busy = true;
         let job = match &self.view {
-            View::Files { panes, .. } => Job { id: self.id, generation: self.generation, kind: JobKind::Files(panes.iter().map(|p| p.text.clone()).collect()), ignore_blank: self.ignore_blank },
-            View::Folders { roots, .. } => Job { id: self.id, generation: self.generation, kind: JobKind::Folders(roots.clone()), ignore_blank: self.ignore_blank },
+            View::Files { panes, .. } => Job {
+                id: self.id,
+                generation: self.generation,
+                kind: JobKind::Files(panes.iter().map(|p| p.text.clone()).collect()),
+                ignore_blank: self.ignore_blank,
+            },
+            View::Folders { roots, .. } => Job {
+                id: self.id,
+                generation: self.generation,
+                kind: JobKind::Folders(roots.clone()),
+                ignore_blank: self.ignore_blank,
+            },
         };
         let _ = sender.send(job);
     }
 }
 
-pub struct Job { pub id: u64, pub generation: u64, pub kind: JobKind, pub ignore_blank: bool }
-pub enum JobKind { Files(Vec<String>), Folders(Vec<PathBuf>) }
-pub struct JobResult { pub id: u64, pub generation: u64, pub result: Result<Computed, String> }
-pub enum Computed { Files(FileComparison), Folders(Vec<Entry>) }
+pub struct Job {
+    pub id: u64,
+    pub generation: u64,
+    pub kind: JobKind,
+    pub ignore_blank: bool,
+}
+pub enum JobKind {
+    Files(Vec<String>),
+    Folders(Vec<PathBuf>),
+}
+pub struct JobResult {
+    pub id: u64,
+    pub generation: u64,
+    pub result: Result<Computed, String>,
+}
+pub enum Computed {
+    Files(FileComparison),
+    Folders(Vec<Entry>),
+}
 
 pub fn from_paths(id: u64, paths: Vec<PathBuf>) -> Result<Workspace, String> {
-    if !(2..=4).contains(&paths.len()) { return Err("Choose between two and four inputs.".into()); }
-    if let Some(missing) = paths.iter().find(|p| !p.exists()) { return Err(format!("{} doesn't exist.", missing.display())); }
+    if !(2..=4).contains(&paths.len()) {
+        return Err("Choose between two and four inputs.".into());
+    }
+    if let Some(missing) = paths.iter().find(|p| !p.exists()) {
+        return Err(format!("{} doesn't exist.", missing.display()));
+    }
     let directories = paths[0].is_dir();
-    if paths.iter().any(|p| p.is_dir() != directories) { return Err("Compare files with files, or folders with folders.".into()); }
+    if paths.iter().any(|p| p.is_dir() != directories) {
+        return Err("Compare files with files, or folders with folders.".into());
+    }
     if directories {
-        return Ok(Workspace { id, title: "Folder comparison".into(), view: View::Folders { roots: paths, entries: Vec::new() }, selected_change: None, selected_entry: None, scroll_to_change: false, focused_pane: 0, show_map: true, generation: 0, busy: true, last_activity: 0.0, ignore_blank: false, changes_only: false, query: String::new(), error: None, collapsed: HashSet::new(), undo: Vec::new(), redo: Vec::new(), last_edit: (f64::NEG_INFINITY, 0) });
+        return Ok(Workspace {
+            id,
+            title: "Folder comparison".into(),
+            view: View::Folders {
+                roots: paths,
+                entries: Vec::new(),
+            },
+            selected_change: None,
+            selected_entry: None,
+            scroll_to_change: false,
+            focused_pane: 0,
+            show_map: true,
+            generation: 0,
+            busy: true,
+            last_activity: 0.0,
+            ignore_blank: false,
+            changes_only: false,
+            query: String::new(),
+            error: None,
+            collapsed: HashSet::new(),
+            undo: Vec::new(),
+            redo: Vec::new(),
+            last_edit: (f64::NEG_INFINITY, 0),
+        });
     }
     let mut panes = Vec::new();
-    let title = paths[0].file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "File".into());
+    let title = paths[0]
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "File".into());
     for (path, label) in paths.iter().cloned().zip(display_names(&paths)) {
-        let bytes = std::fs::read(&path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
-        if bytes[..bytes.len().min(4096)].contains(&0) { return Err(format!("{} looks like a binary file. Qiff compares text files.", path.display())); }
-        if bytes.len() > 16 * 1024 * 1024 { return Err(format!("{} is larger than the 16 MB text-file limit.", path.display())); }
+        let bytes =
+            std::fs::read(&path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
+        if bytes[..bytes.len().min(4096)].contains(&0) {
+            return Err(format!(
+                "{} looks like a binary file. Qiff compares text files.",
+                path.display()
+            ));
+        }
+        if bytes.len() > 16 * 1024 * 1024 {
+            return Err(format!(
+                "{} is larger than the 16 MB text-file limit.",
+                path.display()
+            ));
+        }
         let text = String::from_utf8_lossy(&bytes).into_owned();
-        panes.push(Pane { path: Some(path), label, saved: text.clone(), checkpoint: text.clone(), text });
+        panes.push(Pane {
+            path: Some(path),
+            label,
+            saved: text.clone(),
+            checkpoint: text.clone(),
+            text,
+        });
     }
-    Ok(Workspace { id, title: format!("{title} · {} versions", panes.len()), view: View::Files { panes, comparison: FileComparison::default() }, selected_change: Some(0), selected_entry: None, scroll_to_change: false, focused_pane: 0, show_map: true, generation: 0, busy: true, last_activity: 0.0, ignore_blank: false, changes_only: false, query: String::new(), error: None, collapsed: HashSet::new(), undo: Vec::new(), redo: Vec::new(), last_edit: (f64::NEG_INFINITY, 0) })
+    Ok(Workspace {
+        id,
+        title: format!("{title} · {} versions", panes.len()),
+        view: View::Files {
+            panes,
+            comparison: FileComparison::default(),
+        },
+        selected_change: Some(0),
+        selected_entry: None,
+        scroll_to_change: false,
+        focused_pane: 0,
+        show_map: true,
+        generation: 0,
+        busy: true,
+        last_activity: 0.0,
+        ignore_blank: false,
+        changes_only: false,
+        query: String::new(),
+        error: None,
+        collapsed: HashSet::new(),
+        undo: Vec::new(),
+        redo: Vec::new(),
+        last_edit: (f64::NEG_INFINITY, 0),
+    })
 }
 
 /// Pane titles: each input's file or folder name, or the full paths when two names are the same.
 pub fn display_names(paths: &[PathBuf]) -> Vec<String> {
-    let names: Vec<String> = paths.iter().map(|p| p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned())).collect();
+    let names: Vec<String> = paths
+        .iter()
+        .map(|p| {
+            p.file_name().map_or_else(
+                || p.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            )
+        })
+        .collect();
     let unique = names.iter().collect::<HashSet<_>>().len() == names.len();
-    if unique { names } else { paths.iter().map(|p| p.display().to_string()).collect() }
+    if unique {
+        names
+    } else {
+        paths.iter().map(|p| p.display().to_string()).collect()
+    }
 }
 
 /// Indices of folder entries to show: a filtered flat list while searching, otherwise the tree minus collapsed subtrees.
 /// Expects `entries` in tree order (see `diff::compare_directories`).
-pub fn visible_entries(entries: &[Entry], collapsed: &HashSet<String>, changes_only: bool, query: &str) -> Vec<usize> {
+pub fn visible_entries(
+    entries: &[Entry],
+    collapsed: &HashSet<String>,
+    changes_only: bool,
+    query: &str,
+) -> Vec<usize> {
     let differs = |e: &Entry| e.states.iter().any(|s| *s != EntryState::Same);
     if !query.is_empty() {
         let query = query.to_lowercase();
-        return entries.iter().enumerate().filter(|(_, e)| (!changes_only || differs(e)) && matches_query(&query, &e.relative)).map(|(i, _)| i).collect();
+        return entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| (!changes_only || differs(e)) && matches_query(&query, &e.relative))
+            .map(|(i, _)| i)
+            .collect();
     }
     let mut hidden: Option<&str> = None;
     let mut out = Vec::new();
     for (i, e) in entries.iter().enumerate() {
         if let Some(prefix) = hidden {
-            if e.relative.len() > prefix.len() && e.relative.starts_with(prefix) && e.relative.as_bytes()[prefix.len()] == b'/' { continue; }
+            if e.relative.len() > prefix.len()
+                && e.relative.starts_with(prefix)
+                && e.relative.as_bytes()[prefix.len()] == b'/'
+            {
+                continue;
+            }
             hidden = None;
         }
-        if changes_only && !differs(e) { continue; }
+        if changes_only && !differs(e) {
+            continue;
+        }
         out.push(i);
-        if e.directory && collapsed.contains(&e.relative) { hidden = Some(&e.relative); }
+        if e.directory && collapsed.contains(&e.relative) {
+            hidden = Some(&e.relative);
+        }
     }
     out
 }
@@ -183,7 +441,9 @@ pub fn visible_entries(entries: &[Entry], collapsed: &HashSet<String>, changes_o
 /// `query` must already be lowercase.
 pub fn matches_query(query: &str, path: &str) -> bool {
     let path = path.to_lowercase();
-    if !query.contains(['*', '?']) { return path.contains(query); }
+    if !query.contains(['*', '?']) {
+        return path.contains(query);
+    }
     let name = path.rsplit('/').next().unwrap_or(&path);
     glob(query, name) || glob(query, &path)
 }
@@ -192,17 +452,31 @@ fn glob(pattern: &str, text: &str) -> bool {
     let (p, t): (Vec<char>, Vec<char>) = (pattern.chars().collect(), text.chars().collect());
     let (mut pi, mut ti, mut star, mut mark) = (0, 0, None, 0);
     while ti < t.len() {
-        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) { pi += 1; ti += 1; }
-        else if pi < p.len() && p[pi] == '*' { star = Some(pi); mark = ti; pi += 1; }
-        else if let Some(s) = star { pi = s + 1; mark += 1; ti = mark; }
-        else { return false; }
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some(pi);
+            mark = ti;
+            pi += 1;
+        } else if let Some(s) = star {
+            pi = s + 1;
+            mark += 1;
+            ti = mark;
+        } else {
+            return false;
+        }
     }
     p[pi..].iter().all(|c| *c == '*')
 }
 
 pub fn save_pane(pane: &mut Pane) -> Result<(), String> {
-    let Some(path) = &pane.path else { pane.saved = pane.text.clone(); return Ok(()); };
-    std::fs::write(path, &pane.text).map_err(|e| format!("Couldn't save {}: {e}", path.display()))?;
+    let Some(path) = &pane.path else {
+        pane.saved = pane.text.clone();
+        return Ok(());
+    };
+    std::fs::write(path, &pane.text)
+        .map_err(|e| format!("Couldn't save {}: {e}", path.display()))?;
     pane.saved = pane.text.clone();
     Ok(())
 }
@@ -214,10 +488,19 @@ mod tests {
 
     #[test]
     fn command_line_paths_open_two_to_four_files_or_folders() {
-        let root = std::env::temp_dir().join(format!("qiff-cli-{}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        let root = std::env::temp_dir().join(format!(
+            "qiff-cli-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
         std::fs::create_dir_all(&root).unwrap();
         let mut files = Vec::new();
-        for (index, text) in ["first\n", "second\n", "third\n", "fourth\n"].into_iter().enumerate() {
+        for (index, text) in ["first\n", "second\n", "third\n", "fourth\n"]
+            .into_iter()
+            .enumerate()
+        {
             let path = root.join(format!("file {index}.txt"));
             std::fs::write(&path, text).unwrap();
             files.push(path);
@@ -225,8 +508,13 @@ mod tests {
         for count in 2..=4 {
             let workspace = from_paths(1, files[..count].to_vec()).unwrap();
             assert_eq!(workspace.pane_count(), count);
-            let View::Files { panes, .. } = workspace.view else { panic!("expected files"); };
-            assert_eq!(panes[count - 1].text, ["first\n", "second\n", "third\n", "fourth\n"][count - 1]);
+            let View::Files { panes, .. } = workspace.view else {
+                panic!("expected files");
+            };
+            assert_eq!(
+                panes[count - 1].text,
+                ["first\n", "second\n", "third\n", "fourth\n"][count - 1]
+            );
         }
         let mut folders = Vec::new();
         for index in 0..4 {
@@ -247,17 +535,27 @@ mod tests {
     #[test]
     fn undo_redo_covers_block_actions_and_typing_bursts() {
         let mut w = Workspace::demo(1);
-        let text = |w: &Workspace| match &w.view { View::Files { panes, .. } => panes[0].text.clone(), _ => unreachable!() };
-        let set = |w: &mut Workspace, t: &str| if let View::Files { panes, .. } = &mut w.view { panes[0].text = t.into(); };
+        let text = |w: &Workspace| match &w.view {
+            View::Files { panes, .. } => panes[0].text.clone(),
+            _ => unreachable!(),
+        };
+        let set = |w: &mut Workspace, t: &str| {
+            if let View::Files { panes, .. } = &mut w.view {
+                panes[0].text = t.into();
+            }
+        };
         let original = text(&w);
         // Block action.
         set(&mut w, "block");
         w.record(0, original.clone(), "block".into());
         // Typing: two keystrokes 0.2 s apart are one step, a 2 s pause starts another.
-        set(&mut w, "blockA"); w.typed(0, 10.0);
-        set(&mut w, "blockAB"); w.typed(0, 10.2);
+        set(&mut w, "blockA");
+        w.typed(0, 10.0);
+        set(&mut w, "blockAB");
+        w.typed(0, 10.2);
         w.checkpoint();
-        set(&mut w, "blockABC"); w.typed(0, 12.5);
+        set(&mut w, "blockABC");
+        w.typed(0, 12.5);
         assert_eq!(w.undo().as_deref(), Some("Typing in Original"));
         assert_eq!(text(&w), "blockAB");
         w.undo();
@@ -265,44 +563,102 @@ mod tests {
         w.undo();
         assert_eq!(text(&w), original);
         assert!(w.undo().is_none());
-        w.redo(); w.redo();
+        w.redo();
+        w.redo();
         assert_eq!(text(&w), "blockAB");
         // A new edit drops the redo history.
-        set(&mut w, "x"); w.typed(0, 20.0);
+        set(&mut w, "x");
+        w.typed(0, 20.0);
         assert!(w.redo().is_none());
     }
 
     #[test]
     fn display_names_use_folder_names_unless_they_clash() {
         let paths = |v: &[&str]| v.iter().map(PathBuf::from).collect::<Vec<_>>();
-        assert_eq!(display_names(&paths(&["/dir1", "/x/dir2/"])), ["dir1", "dir2"]);
-        assert_eq!(display_names(&paths(&["/path1/dir", "/path2/dir", "/path3/other"])), ["/path1/dir", "/path2/dir", "/path3/other"]);
+        assert_eq!(
+            display_names(&paths(&["/dir1", "/x/dir2/"])),
+            ["dir1", "dir2"]
+        );
+        assert_eq!(
+            display_names(&paths(&["/path1/dir", "/path2/dir", "/path3/other"])),
+            ["/path1/dir", "/path2/dir", "/path3/other"]
+        );
     }
 
     #[test]
     fn folder_tree_folds_and_wildcard_search() {
-        let entry = |relative: &str, directory: bool, same: bool| Entry { path: PathBuf::new(), relative: relative.into(), directory, states: vec![if same { EntryState::Same } else { EntryState::Conflict }; 2], sizes: vec![None; 2] };
-        let entries = [entry("src", true, false), entry("src/deep", true, true), entry("src/deep/x.rs", false, true), entry("src/main.rs", false, false), entry("src-old.txt", false, true), entry("v1.txt", false, true)];
-        let names = |v: Vec<usize>| v.into_iter().map(|i| entries[i].relative.as_str()).collect::<Vec<_>>();
+        let entry = |relative: &str, directory: bool, same: bool| Entry {
+            path: PathBuf::new(),
+            relative: relative.into(),
+            directory,
+            states: vec![
+                if same {
+                    EntryState::Same
+                } else {
+                    EntryState::Conflict
+                };
+                2
+            ],
+            sizes: vec![None; 2],
+        };
+        let entries = [
+            entry("src", true, false),
+            entry("src/deep", true, true),
+            entry("src/deep/x.rs", false, true),
+            entry("src/main.rs", false, false),
+            entry("src-old.txt", false, true),
+            entry("v1.txt", false, true),
+        ];
+        let names = |v: Vec<usize>| {
+            v.into_iter()
+                .map(|i| entries[i].relative.as_str())
+                .collect::<Vec<_>>()
+        };
         let mut collapsed = HashSet::new();
-        assert_eq!(names(visible_entries(&entries, &collapsed, false, "")).len(), 6);
+        assert_eq!(
+            names(visible_entries(&entries, &collapsed, false, "")).len(),
+            6
+        );
         collapsed.insert("src/deep".to_owned());
-        assert_eq!(names(visible_entries(&entries, &collapsed, false, "")), ["src", "src/deep", "src/main.rs", "src-old.txt", "v1.txt"]);
+        assert_eq!(
+            names(visible_entries(&entries, &collapsed, false, "")),
+            ["src", "src/deep", "src/main.rs", "src-old.txt", "v1.txt"]
+        );
         collapsed.insert("src".to_owned());
-        assert_eq!(names(visible_entries(&entries, &collapsed, false, "")), ["src", "src-old.txt", "v1.txt"]);
-        assert_eq!(names(visible_entries(&entries, &HashSet::new(), true, "")), ["src", "src/main.rs"]);
+        assert_eq!(
+            names(visible_entries(&entries, &collapsed, false, "")),
+            ["src", "src-old.txt", "v1.txt"]
+        );
+        assert_eq!(
+            names(visible_entries(&entries, &HashSet::new(), true, "")),
+            ["src", "src/main.rs"]
+        );
         // Search ignores folding.
-        assert_eq!(names(visible_entries(&entries, &collapsed, false, "*.RS")), ["src/deep/x.rs", "src/main.rs"]);
-        assert_eq!(names(visible_entries(&entries, &collapsed, false, "v?.txt")), ["v1.txt"]);
-        assert_eq!(names(visible_entries(&entries, &collapsed, false, "src/*")), ["src/deep", "src/deep/x.rs", "src/main.rs"]);
-        assert_eq!(names(visible_entries(&entries, &collapsed, false, "main")), ["src/main.rs"]);
-        assert!(glob("a*b*c", "axxbyyc") && !glob("a*b*c", "axxbyy") && glob("*", "") && !glob("?", ""));
+        assert_eq!(
+            names(visible_entries(&entries, &collapsed, false, "*.RS")),
+            ["src/deep/x.rs", "src/main.rs"]
+        );
+        assert_eq!(
+            names(visible_entries(&entries, &collapsed, false, "v?.txt")),
+            ["v1.txt"]
+        );
+        assert_eq!(
+            names(visible_entries(&entries, &collapsed, false, "src/*")),
+            ["src/deep", "src/deep/x.rs", "src/main.rs"]
+        );
+        assert_eq!(
+            names(visible_entries(&entries, &collapsed, false, "main")),
+            ["src/main.rs"]
+        );
+        assert!(
+            glob("a*b*c", "axxbyyc") && !glob("a*b*c", "axxbyy") && glob("*", "") && !glob("?", "")
+        );
     }
 }
 
 pub fn demo_texts() -> [String; 4] {
     [
-r#"// Workspace preferences
+        r#"// Workspace preferences
 [workspace]
 name = "Atlas"
 autosave = true
@@ -328,8 +684,9 @@ fn apply_preferences(config: &Config) {
     config.apply();
     config.persist();
 }
-"#.into(),
-r#"// Workspace preferences
+"#
+        .into(),
+        r#"// Workspace preferences
 [workspace]
 name = "Atlas"
 autosave = true
@@ -357,8 +714,9 @@ fn apply_preferences(config: &Config) {
     config.persist();
     telemetry.record("preferences_applied");
 }
-"#.into(),
-r#"// Workspace preferences
+"#
+        .into(),
+        r#"// Workspace preferences
 [workspace]
 name = "Atlas"
 autosave = true
@@ -387,8 +745,9 @@ fn apply_preferences(config: &Config) {
     config.apply();
     config.persist();
 }
-"#.into(),
-r#"// Workspace preferences
+"#
+        .into(),
+        r#"// Workspace preferences
 [workspace]
 name = "Atlas"
 autosave = true
@@ -417,6 +776,7 @@ fn apply_preferences(config: &Config) {
     config.persist();
     telemetry.record("preferences_applied");
 }
-"#.into(),
+"#
+        .into(),
     ]
 }

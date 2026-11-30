@@ -1,6 +1,8 @@
 use eframe::egui::{self, Color32, FontFamily, FontId, Stroke, TextStyle};
 
-pub fn color(rgb: u32) -> Color32 { Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8) }
+pub fn color(rgb: u32) -> Color32 {
+    Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
+}
 macro_rules! theme_color {
     ($name:ident, $dark:expr, $light:expr) => {
         pub static $name: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new($dark);
@@ -31,17 +33,33 @@ pub const CHANGE_FG: Color32 = Color32::from_rgb(239, 193, 126);
 
 static LIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Accent colors used as text: darkened on the light palette so they stay readable.
-pub fn ink(c: Color32) -> Color32 { if LIGHT.load(std::sync::atomic::Ordering::Relaxed) { c.lerp_to_gamma(Color32::BLACK, 0.45) } else { c } }
+pub fn ink(c: Color32) -> Color32 {
+    if LIGHT.load(std::sync::atomic::Ordering::Relaxed) {
+        c.lerp_to_gamma(Color32::BLACK, 0.45)
+    } else {
+        c
+    }
+}
 
 pub fn configure(ctx: &egui::Context, light: bool) {
     LIGHT.store(light, std::sync::atomic::Ordering::Relaxed);
-    set_bg(light); set_rail(light); set_surface(light); set_raised(light);
-    set_text(light); set_muted(light); set_faint(light); set_border(light);
+    set_bg(light);
+    set_rail(light);
+    set_surface(light);
+    set_raised(light);
+    set_text(light);
+    set_muted(light);
+    set_faint(light);
+    set_border(light);
     let mut style = (*ctx.style()).clone();
     ctx.options_mut(|options| {
         options.warn_on_id_clash = false;
     });
-    style.visuals = if light { egui::Visuals::light() } else { egui::Visuals::dark() };
+    style.visuals = if light {
+        egui::Visuals::light()
+    } else {
+        egui::Visuals::dark()
+    };
     style.visuals.window_fill = bg();
     style.visuals.panel_fill = bg();
     style.visuals.faint_bg_color = surface();
@@ -51,7 +69,11 @@ pub fn configure(ctx: &egui::Context, light: bool) {
     style.visuals.widgets.inactive.bg_fill = raised();
     style.visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, text());
     style.visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, border());
-    style.visuals.widgets.hovered.bg_fill = if light { color(0xe6def0) } else { color(0x38334f) };
+    style.visuals.widgets.hovered.bg_fill = if light {
+        color(0xe6def0)
+    } else {
+        color(0x38334f)
+    };
     style.visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, text());
     style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ACCENT);
     style.visuals.widgets.active.bg_fill = ACCENT;
@@ -62,17 +84,36 @@ pub fn configure(ctx: &egui::Context, light: bool) {
     style.visuals.window_corner_radius = egui::CornerRadius::same(14);
     style.visuals.menu_corner_radius = egui::CornerRadius::same(10);
     // Small radius for checkboxes / text fields (7 made checkboxes look like radio buttons); buttons set RADIUS.
-    for widget in [&mut style.visuals.widgets.noninteractive, &mut style.visuals.widgets.inactive, &mut style.visuals.widgets.hovered, &mut style.visuals.widgets.active, &mut style.visuals.widgets.open] {
+    for widget in [
+        &mut style.visuals.widgets.noninteractive,
+        &mut style.visuals.widgets.inactive,
+        &mut style.visuals.widgets.hovered,
+        &mut style.visuals.widgets.active,
+        &mut style.visuals.widgets.open,
+    ] {
         widget.corner_radius = egui::CornerRadius::same(4);
     }
     style.visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, ACCENT);
     style.text_styles = [
         (TextStyle::Body, FontId::new(13.0, FontFamily::Proportional)),
-        (TextStyle::Button, FontId::new(12.0, FontFamily::Proportional)),
-        (TextStyle::Heading, FontId::new(15.0, FontFamily::Proportional)), // dialog titles
-        (TextStyle::Monospace, FontId::new(12.5, FontFamily::Monospace)),
-        (TextStyle::Small, FontId::new(10.5, FontFamily::Proportional)),
-    ].into();
+        (
+            TextStyle::Button,
+            FontId::new(12.0, FontFamily::Proportional),
+        ),
+        (
+            TextStyle::Heading,
+            FontId::new(15.0, FontFamily::Proportional),
+        ), // dialog titles
+        (
+            TextStyle::Monospace,
+            FontId::new(12.5, FontFamily::Monospace),
+        ),
+        (
+            TextStyle::Small,
+            FontId::new(10.5, FontFamily::Proportional),
+        ),
+    ]
+    .into();
     style.spacing.item_spacing = egui::Vec2::new(9.0, 8.0);
     style.spacing.button_padding = egui::Vec2::new(13.0, 8.0);
     ctx.set_style(style);
@@ -95,21 +136,40 @@ const D1FF: [Color32; 4] = [
 ];
 static D1FF_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Flip the easter-egg palette; returns whether it is now on.
-pub fn toggle_d1ff() -> bool { !D1FF_MODE.fetch_xor(true, std::sync::atomic::Ordering::Relaxed) }
-pub fn pane_color(index: usize) -> Color32 {
-    if D1FF_MODE.load(std::sync::atomic::Ordering::Relaxed) { D1FF[index.min(3)] } else { FEATHERS[index.min(3)] }
+pub fn toggle_d1ff() -> bool {
+    !D1FF_MODE.fetch_xor(true, std::sync::atomic::Ordering::Relaxed)
 }
-pub fn pane_letter(index: usize) -> char { (b'A' + index.min(3) as u8) as char }
+pub fn pane_color(index: usize) -> Color32 {
+    if D1FF_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+        D1FF[index.min(3)]
+    } else {
+        FEATHERS[index.min(3)]
+    }
+}
+pub fn pane_letter(index: usize) -> char {
+    (b'A' + index.min(3) as u8) as char
+}
 
 /// Every button shares one shape: bordered, RADIUS corners, BUTTON_H tall.
 pub const RADIUS: f32 = 6.0;
 pub const BUTTON_H: f32 = 28.0;
 
 pub fn button(label: impl Into<egui::WidgetText>) -> egui::Button<'static> {
-    egui::Button::new(label).fill(raised()).stroke(Stroke::new(1.0_f32, border())).corner_radius(RADIUS).min_size(egui::Vec2::new(0.0, BUTTON_H))
+    egui::Button::new(label)
+        .fill(raised())
+        .stroke(Stroke::new(1.0_f32, border()))
+        .corner_radius(RADIUS)
+        .min_size(egui::Vec2::new(0.0, BUTTON_H))
 }
 pub fn primary(label: impl Into<egui::WidgetText>) -> egui::Button<'static> {
-    egui::Button::new(label.into().color(color(0x1b1630))).fill(ACCENT).stroke(Stroke::new(1.0_f32, ACCENT.lerp_to_gamma(Color32::BLACK, 0.15))).corner_radius(RADIUS).min_size(egui::Vec2::new(0.0, BUTTON_H))
+    egui::Button::new(label.into().color(color(0x1b1630)))
+        .fill(ACCENT)
+        .stroke(Stroke::new(
+            1.0_f32,
+            ACCENT.lerp_to_gamma(Color32::BLACK, 0.15),
+        ))
+        .corner_radius(RADIUS)
+        .min_size(egui::Vec2::new(0.0, BUTTON_H))
 }
 pub fn icon(label: impl Into<egui::WidgetText>) -> egui::Button<'static> {
     button(label).min_size(egui::Vec2::new(30.0, BUTTON_H))
@@ -117,21 +177,38 @@ pub fn icon(label: impl Into<egui::WidgetText>) -> egui::Button<'static> {
 /// On/off option drawn as a bordered chip, so toolbars hold one kind of control.
 pub fn toggle(ui: &mut egui::Ui, on: &mut bool, label: &str) -> egui::Response {
     let text = egui::RichText::new(label).color(if *on { text() } else { muted() });
-    let button = egui::Button::new(text).fill(if *on { ACCENT.gamma_multiply(0.22) } else { Color32::TRANSPARENT })
-        .stroke(Stroke::new(1.0_f32, if *on { ACCENT } else { border() })).corner_radius(RADIUS).min_size(egui::Vec2::new(0.0, BUTTON_H));
+    let button = egui::Button::new(text)
+        .fill(if *on {
+            ACCENT.gamma_multiply(0.22)
+        } else {
+            Color32::TRANSPARENT
+        })
+        .stroke(Stroke::new(1.0_f32, if *on { ACCENT } else { border() }))
+        .corner_radius(RADIUS)
+        .min_size(egui::Vec2::new(0.0, BUTTON_H));
     let mut response = ui.add(button);
-    if response.clicked() { *on = !*on; response.mark_changed(); }
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
     response
 }
 /// Compact spacing for buttons inside 30 px pane headers.
 pub fn compact(ui: &mut egui::Ui) {
     ui.spacing_mut().button_padding = egui::Vec2::new(8.0, 2.0);
-    ui.style_mut().text_styles.insert(TextStyle::Button, FontId::new(11.0, FontFamily::Proportional));
+    ui.style_mut().text_styles.insert(
+        TextStyle::Button,
+        FontId::new(11.0, FontFamily::Proportional),
+    );
 }
 pub fn pill(ui: &mut egui::Ui, label: &str, tint: Color32) {
-    egui::Frame::new().fill(tint.gamma_multiply(0.15)).corner_radius(9.0).inner_margin(egui::Margin::symmetric(8, 3)).show(ui, |ui| {
-        ui.label(egui::RichText::new(label).size(10.0).color(ink(tint)));
-    });
+    egui::Frame::new()
+        .fill(tint.gamma_multiply(0.15))
+        .corner_radius(9.0)
+        .inner_margin(egui::Margin::symmetric(8, 3))
+        .show(ui, |ui| {
+            ui.label(egui::RichText::new(label).size(10.0).color(ink(tint)));
+        });
 }
 
 #[cfg(test)]

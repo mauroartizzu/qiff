@@ -7,9 +7,15 @@ use eframe::egui;
 use std::path::PathBuf;
 
 fn mascot_icon() -> Option<egui::IconData> {
-    let image = image::load_from_memory(include_bytes!("../assets/qiff-mascot.png")).ok()?.into_rgba8();
+    let image = image::load_from_memory(include_bytes!("../assets/qiff-mascot.png"))
+        .ok()?
+        .into_rgba8();
     let (width, height) = image.dimensions();
-    Some(egui::IconData { rgba: image.into_raw(), width, height })
+    Some(egui::IconData {
+        rgba: image.into_raw(),
+        width,
+        height,
+    })
 }
 
 fn main() -> eframe::Result<()> {
@@ -29,7 +35,9 @@ fn main() -> eframe::Result<()> {
             "--screenshot" => {
                 i += 1;
                 let Some(path) = args.get(i) else {
-                    eprintln!("Usage: qiff [--screenshot <file.png>] [two to four files or folders]");
+                    eprintln!(
+                        "Usage: qiff [--screenshot <file.png>] [two to four files or folders]"
+                    );
                     std::process::exit(2);
                 };
                 std::env::set_var("QIFF_SCREENSHOT_TO", path);
@@ -40,10 +48,19 @@ fn main() -> eframe::Result<()> {
                 return Ok(());
             }
             "--update" => match update::update() {
-                Ok(message) => { println!("{message}"); return Ok(()); }
-                Err(error) => { eprintln!("{error}"); std::process::exit(1); }
+                Ok(message) => {
+                    println!("{message}");
+                    return Ok(());
+                }
+                Err(error) => {
+                    eprintln!("{error}");
+                    std::process::exit(1);
+                }
             },
-            "--version" | "-V" => { println!("qiff {}", env!("CARGO_PKG_VERSION")); return Ok(()); }
+            "--version" | "-V" => {
+                println!("qiff {}", env!("CARGO_PKG_VERSION"));
+                return Ok(());
+            }
             option if option.starts_with('-') => {
                 eprintln!("Unknown option: {option}. Try --help.");
                 std::process::exit(2);
@@ -76,7 +93,9 @@ fn main() -> eframe::Result<()> {
     if screenshot {
         viewport = viewport.with_active(false);
         #[cfg(target_os = "windows")]
-        { viewport = viewport.with_window_level(egui::WindowLevel::AlwaysOnBottom); }
+        {
+            viewport = viewport.with_window_level(egui::WindowLevel::AlwaysOnBottom);
+        }
     }
     let native = eframe::NativeOptions {
         viewport,
@@ -84,7 +103,17 @@ fn main() -> eframe::Result<()> {
         run_and_return: true,
         ..Default::default()
     };
-    let result = eframe::run_native("qiff", native, Box::new(move |cc| Ok(Box::new(QiffApp::new(&cc.egui_ctx, if paths.is_empty() { None } else { Some(paths) }, screenshot)))));
+    let result = eframe::run_native(
+        "qiff",
+        native,
+        Box::new(move |cc| {
+            Ok(Box::new(QiffApp::new(
+                &cc.egui_ctx,
+                if paths.is_empty() { None } else { Some(paths) },
+                screenshot,
+            )))
+        }),
+    );
     if screenshot {
         if let Ok(path) = std::env::var("QIFF_SCREENSHOT_TO") {
             if std::path::Path::new(&path).exists() {
