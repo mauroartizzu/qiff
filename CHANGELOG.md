@@ -9,6 +9,7 @@ The release workflow publishes the section matching the pushed tag as the GitHub
 ### Fixed
 - A pane's lines could be shown out of order (and copied to the wrong place) for some inputs with blank lines. (B01)
 - "Ignore blank lines" no longer scrambles line numbers and highlights: every line keeps its row, and blank-only differences are just not counted. (B10)
+- Copying or deleting a block no longer rewrites line endings: CRLF, LF and CR files keep their bytes outside the edited lines, and an empty file can receive a lone newline. Line-ending and final-newline differences are now reported as changes, with an *Ignore line endings* toggle to hide them. (B02)
 
 ### Changed
 - Internal: CI checks `cargo fmt` and `clippy -D warnings`; the UI code is split into real modules (`app/`, `ui/`); byte-exact test fixtures and property tests for the comparison engine. No behaviour change.

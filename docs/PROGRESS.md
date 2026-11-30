@@ -22,3 +22,4 @@ Known issues found while working:
 |---|---|---|---|---|
 | B01 | done | see log | `rows_keep_each_panes_lines_in_order`, `i1_rows_cover_every_line_in_order` | Cursors replace similar's op indices. |
 | B10 | done | see log | `ignored_blank_lines_still_get_rows`, `i1_rows_cover_every_line_when_ignoring_blanks` | Options now only classify rows. Ignored differences are not highlighted; a separate dim style is deferred to the Phase 3 visual system. |
+| B02 | done | see log | `copying_a_block_keeps_its_line_endings`, `line_ending_only_differences_are_reported`, `copying_a_newline_into_an_empty_file_works`, `appending_after_a_last_line_without_ending_adds_the_destination_ending`, `i3_*`, `i4_*` | Property inputs now mix LF/CRLF/CR per line. Lone CR counts as a line ending. Deferred: a gutter glyph/marker for ending-only differences (such a row is currently marked changed with no visible highlight); "Ignore line endings" is not yet preserved by reload (B08). |

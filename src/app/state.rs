@@ -90,9 +90,13 @@ impl QiffApp {
             .spawn(move || {
                 while let Ok(job) = job_rx.recv() {
                     let result = match job.kind {
-                        model::JobKind::Files(texts) => {
-                            Ok(Computed::Files(diff::compare(&texts, job.ignore_blank)))
-                        }
+                        model::JobKind::Files(texts) => Ok(Computed::Files(diff::compare_with(
+                            &texts,
+                            &diff::Options {
+                                ignore_blank: job.ignore_blank,
+                                ignore_eol: job.ignore_eol,
+                            },
+                        ))),
                         model::JobKind::Folders(paths) => {
                             diff::compare_directories(&paths, job.ignore_blank)
                                 .map(Computed::Folders)

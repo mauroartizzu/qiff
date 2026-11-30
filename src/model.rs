@@ -53,6 +53,7 @@ pub struct Workspace {
     pub busy: bool,
     pub last_activity: f64,
     pub ignore_blank: bool,
+    pub ignore_eol: bool,
     pub changes_only: bool,
     pub query: String,
     pub error: Option<String>,
@@ -102,6 +103,7 @@ impl Workspace {
             busy: false,
             last_activity: 0.0,
             ignore_blank: false,
+            ignore_eol: false,
             changes_only: false,
             query: String::new(),
             error: None,
@@ -252,12 +254,14 @@ impl Workspace {
                 generation: self.generation,
                 kind: JobKind::Files(panes.iter().map(|p| p.text.clone()).collect()),
                 ignore_blank: self.ignore_blank,
+                ignore_eol: self.ignore_eol,
             },
             View::Folders { roots, .. } => Job {
                 id: self.id,
                 generation: self.generation,
                 kind: JobKind::Folders(roots.clone()),
                 ignore_blank: self.ignore_blank,
+                ignore_eol: self.ignore_eol,
             },
         };
         let _ = sender.send(job);
@@ -269,6 +273,7 @@ pub struct Job {
     pub generation: u64,
     pub kind: JobKind,
     pub ignore_blank: bool,
+    pub ignore_eol: bool,
 }
 pub enum JobKind {
     Files(Vec<String>),
@@ -312,6 +317,7 @@ pub fn from_paths(id: u64, paths: Vec<PathBuf>) -> Result<Workspace, String> {
             busy: true,
             last_activity: 0.0,
             ignore_blank: false,
+            ignore_eol: false,
             changes_only: false,
             query: String::new(),
             error: None,
@@ -366,6 +372,7 @@ pub fn from_paths(id: u64, paths: Vec<PathBuf>) -> Result<Workspace, String> {
         busy: true,
         last_activity: 0.0,
         ignore_blank: false,
+        ignore_eol: false,
         changes_only: false,
         query: String::new(),
         error: None,

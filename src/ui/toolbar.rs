@@ -216,6 +216,14 @@ impl QiffApp {
                         self.workspace_mut().ignore_blank = ignore;
                         self.schedule();
                     }
+                    let mut ignore_eol = self.workspace().ignore_eol;
+                    if theme::toggle(ui, &mut ignore_eol, "Ignore line endings")
+                        .on_hover_text("Treat LF, CRLF, CR and a missing final newline as equal")
+                        .changed()
+                    {
+                        self.workspace_mut().ignore_eol = ignore_eol;
+                        self.schedule();
+                    }
                     let mut wrap = self.wrap;
                     if theme::toggle(ui, &mut wrap, "Wrap lines")
                         .on_hover_text("Wrapped view is read-only")

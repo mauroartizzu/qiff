@@ -86,15 +86,22 @@ impl FileComparison {
             return text.to_owned();
         };
         let (start, end) = c.ranges.get(destination).copied().unwrap_or((0, 0));
-        let trailing_newline = text.ends_with('\n');
-        let mut lines = split_lines(text);
-        let replacement = self.replacement_lines(source, change);
-        lines.splice(start.min(lines.len())..end.min(lines.len()), replacement);
-        let mut result = lines.join("\n");
-        if trailing_newline && !result.ends_with('\n') {
-            result.push('\n');
+        let mut lines = inclusive_lines(text);
+        let mut replacement = self.replacement_lines(source, change);
+        let (start, end) = (start.min(lines.len()), end.min(lines.len()));
+        if !replacement.is_empty() {
+            let dominant = dominant_ending(&lines);
+            // A final line without an ending cannot be followed by more lines, nor precede them.
+            if start > 0 && ending_of(&lines[start - 1]) == Ending::None {
+                lines[start - 1].push_str(dominant.as_str());
+            }
+            let last = replacement.last_mut().expect("not empty");
+            if ending_of(last) == Ending::None && end < lines.len() {
+                last.push_str(dominant.as_str());
+            }
         }
-        result
+        lines.splice(start..end, replacement);
+        lines.concat()
     }
 
     /// Removes this pane's lines for a change (meld's "delete chunk").
@@ -103,13 +110,10 @@ impl FileComparison {
             return text.to_owned();
         }
         let (start, end) = self.changes[change].ranges[pane];
-        let mut lines = split_lines(text);
-        lines.drain(start.min(lines.len())..end.min(lines.len()));
-        let mut result = lines.join("\n");
-        if text.ends_with('\n') && !result.is_empty() {
-            result.push('\n');
-        }
-        result
+        let mut lines = inclusive_lines(text);
+        let len = lines.len();
+        lines.drain(start.min(len)..end.min(len));
+        lines.concat()
     }
 
     pub fn replace_range_is_valid(&self, pane: usize, change: usize) -> bool {
@@ -131,18 +135,90 @@ impl FileComparison {
     }
 }
 
-pub fn split_lines(text: &str) -> Vec<String> {
-    if text.is_empty() {
-        return Vec::new();
+/// How a line ends. A document's last line may have no ending.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ending {
+    Lf,
+    CrLf,
+    Cr,
+    None,
+}
+
+impl Ending {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Ending::Lf => "\n",
+            Ending::CrLf => "\r\n",
+            Ending::Cr => "\r",
+            Ending::None => "",
+        }
     }
-    let mut lines: Vec<String> = text
-        .split('\n')
-        .map(|s| s.strip_suffix('\r').unwrap_or(s).to_owned())
-        .collect();
-    if text.ends_with('\n') {
-        lines.pop();
+}
+
+/// Splits into (content, ending) pairs without losing a byte: `content + ending` over all
+/// pairs is the original text. `\n`, `\r\n` and a lone `\r` end a line.
+pub fn split_with_endings(text: &str) -> Vec<(&str, Ending)> {
+    let bytes = text.as_bytes();
+    let mut lines = Vec::new();
+    let (mut start, mut i) = (0, 0);
+    while i < bytes.len() {
+        let (ending, width) = match bytes[i] {
+            b'\n' => (Ending::Lf, 1),
+            b'\r' if bytes.get(i + 1) == Some(&b'\n') => (Ending::CrLf, 2),
+            b'\r' => (Ending::Cr, 1),
+            _ => {
+                i += 1;
+                continue;
+            }
+        };
+        lines.push((&text[start..i], ending));
+        i += width;
+        start = i;
+    }
+    if start < bytes.len() {
+        lines.push((&text[start..], Ending::None));
     }
     lines
+}
+
+/// Line contents without their endings.
+pub fn split_lines(text: &str) -> Vec<String> {
+    split_with_endings(text)
+        .into_iter()
+        .map(|(content, _)| content.to_owned())
+        .collect()
+}
+
+/// Whole lines, endings included.
+fn inclusive_lines(text: &str) -> Vec<String> {
+    split_with_endings(text)
+        .into_iter()
+        .map(|(content, ending)| format!("{content}{}", ending.as_str()))
+        .collect()
+}
+
+fn ending_of(line: &str) -> Ending {
+    split_with_endings(line)
+        .last()
+        .map_or(Ending::None, |(_, ending)| *ending)
+}
+
+/// The most common line ending in `lines`; LF when there is none.
+fn dominant_ending(lines: &[String]) -> Ending {
+    let mut counts = [0usize; 3];
+    for line in lines {
+        match ending_of(line) {
+            Ending::Lf => counts[0] += 1,
+            Ending::CrLf => counts[1] += 1,
+            Ending::Cr => counts[2] += 1,
+            Ending::None => {}
+        }
+    }
+    match counts {
+        [lf, crlf, cr] if crlf > lf && crlf >= cr => Ending::CrLf,
+        [lf, _, cr] if cr > lf => Ending::Cr,
+        _ => Ending::Lf,
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -266,14 +342,57 @@ fn align_pair(base: &[String], other: &[String]) -> Vec<PairRow> {
 /// Align every pane against the first. Each base-line anchor owns one row,
 /// followed by any rows inserted immediately before that base line.
 pub fn compare(texts: &[String], ignore_blank: bool) -> FileComparison {
+    compare_with(
+        texts,
+        &Options {
+            ignore_blank,
+            ignore_eol: false,
+        },
+    )
+}
+
+/// What counts as a difference. Options only classify rows; every line always keeps its row.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Options {
+    pub ignore_blank: bool,
+    /// Treat `\n`, `\r\n` and `\r` (and a missing final newline) as equal.
+    pub ignore_eol: bool,
+}
+
+pub fn compare_with(texts: &[String], options: &Options) -> FileComparison {
+    let ignore_blank = options.ignore_blank;
     if texts.len() < 2 {
         return FileComparison::default();
     }
-    let lines: Vec<Vec<String>> = texts.iter().map(|text| split_lines(text)).collect();
-    let pairs: Vec<Vec<PairRow>> = (0..texts.len())
-        .map(|p| align_pair(&lines[0], &lines[p]))
+    let parsed: Vec<Vec<(&str, Ending)>> = texts.iter().map(|t| split_with_endings(t)).collect();
+    let contents: Vec<Vec<String>> = parsed
+        .iter()
+        .map(|l| l.iter().map(|(c, _)| (*c).to_owned()).collect())
         .collect();
-    let base_len = lines[0].len();
+    // What is compared: the content, plus the ending unless line endings are ignored.
+    let keys: Vec<Vec<String>> = parsed
+        .iter()
+        .map(|l| {
+            l.iter()
+                .map(|(c, e)| match options.ignore_eol {
+                    true => (*c).to_owned(),
+                    false => format!("{c}\u{1}{e:?}"),
+                })
+                .collect()
+        })
+        .collect();
+    let lines: Vec<Vec<String>> = parsed
+        .iter()
+        .map(|l| {
+            l.iter()
+                .map(|(c, e)| format!("{c}{}", e.as_str()))
+                .collect()
+        })
+        .collect();
+    let pairs: Vec<Vec<PairRow>> = (0..texts.len())
+        .map(|p| align_pair(&keys[0], &keys[p]))
+        .collect();
+    let base_len = keys[0].len();
     // Per pane: pair rows grouped by base anchor, and the next real line boundary at each anchor (linear, not a scan per anchor).
     let buckets: Vec<Vec<Vec<&PairRow>>> = pairs
         .iter()
@@ -390,17 +509,19 @@ pub fn compare(texts: &[String], ignore_blank: bool) -> FileComparison {
     };
     let mut active: Option<usize> = None;
     for cells in ordered {
-        let base = cells[0]
-            .as_ref()
-            .and_then(|cell| cell.text.as_ref())
-            .map(|(_, text)| text.as_str());
+        let line_of = |pane: usize| {
+            cells[pane]
+                .as_ref()
+                .and_then(|c| c.text.as_ref())
+                .map(|(l, _)| *l)
+        };
+        let base_key = line_of(0).map(|l| keys[0][l].as_str());
+        let base = line_of(0).map(|l| contents[0][l].as_str());
         let blank = |text: Option<&str>| text.is_none_or(|t| t.trim().is_empty());
         let changed = (1..texts.len()).any(|pane| {
-            let other = cells[pane]
-                .as_ref()
-                .and_then(|cell| cell.text.as_ref())
-                .map(|(_, text)| text.as_str());
-            base != other && !(ignore_blank && blank(base) && blank(other))
+            let other_key = line_of(pane).map(|l| keys[pane][l].as_str());
+            let other = line_of(pane).map(|l| contents[pane][l].as_str());
+            base_key != other_key && !(ignore_blank && blank(base) && blank(other))
         });
         let change = if changed {
             match active {
@@ -432,8 +553,9 @@ pub fn compare(texts: &[String], ignore_blank: bool) -> FileComparison {
                     (range.0.min(cell.range.0), range.1.max(cell.range.1))
                 };
             }
-            if let Some((line, text)) = &cell.text {
-                let same = base == Some(text.as_str());
+            if let Some((line, _)) = &cell.text {
+                let text = &contents[pane][*line];
+                let same = base_key == Some(keys[pane][*line].as_str());
                 let state = if change.is_none() || same {
                     CellState::Same
                 } else if base.is_none() {
@@ -793,11 +915,63 @@ mod tests {
         );
     }
     #[test]
-    fn crlf_content_is_split_without_carriage_returns() {
+    fn copying_a_block_keeps_its_line_endings() {
+        // B02: this used to give "a\nB\n".
         let c = compare(&["a\r\nb\r\n".into(), "a\r\nB\r\n".into()], false);
-        assert_eq!(c.replacement_lines(1, 0), vec!["B"]);
-        assert_eq!(c.replace_block("a\r\nb\r\n", 0, 0, 1), "a\nB\n");
+        assert_eq!(c.replacement_lines(1, 0), vec!["B\r\n"]);
+        assert_eq!(c.replace_block("a\r\nb\r\n", 0, 0, 1), "a\r\nB\r\n");
+        // Untouched lines keep their own endings in a mixed file.
+        let c = compare(&["a\r\nb\nc\r".into(), "a\r\nB\nc\r".into()], false);
+        assert_eq!(c.replace_block("a\r\nb\nc\r", 0, 0, 1), "a\r\nB\nc\r");
     }
+
+    #[test]
+    fn line_ending_only_differences_are_reported() {
+        // B02: these all used to show "No differences".
+        assert_eq!(
+            compare(&["a\r\n".into(), "a\n".into()], false)
+                .changes
+                .len(),
+            1
+        );
+        assert_eq!(compare(&["a\n".into(), "a".into()], false).changes.len(), 1);
+        assert_eq!(
+            compare(&["a\r".into(), "a\n".into()], false).changes.len(),
+            1
+        );
+        let ignoring = Options {
+            ignore_eol: true,
+            ..Options::default()
+        };
+        for pair in [["a\r\n", "a\n"], ["a\n", "a"], ["a\r", "a\n"]] {
+            let texts = [pair[0].to_owned(), pair[1].to_owned()];
+            assert!(
+                compare_with(&texts, &ignoring).changes.is_empty(),
+                "{pair:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn copying_a_newline_into_an_empty_file_works() {
+        // B02: A="", B="\n", copy B to A used to leave A empty.
+        let c = compare(&["".into(), "\n".into()], false);
+        assert_eq!(c.changes.len(), 1);
+        assert_eq!(c.replace_block("", 0, 0, 1), "\n");
+    }
+
+    #[test]
+    fn appending_after_a_last_line_without_ending_adds_the_destination_ending() {
+        let c = compare(&["a\r\nb".into(), "a\r\nb\r\nc\r\n".into()], false);
+        assert_eq!(c.replace_block("a\r\nb", 0, 0, 1), "a\r\nb\r\nc\r\n");
+        // A source line with no ending placed before other lines takes the destination's ending.
+        let c = compare(&["x\r\ny\r\n".into(), "q".into()], false);
+        assert_eq!(c.replace_block("x\r\ny\r\n", 0, 0, 1), "q");
+        let c = compare(&["one\r\ntwo\r\n".into(), "one\r\nnew".into()], false);
+        let out = c.replace_block("one\r\ntwo\r\n", 0, 0, 1);
+        assert_eq!(out, "one\r\nnew");
+    }
+
     #[test]
     fn directory_comparison_tracks_missing_nested_binary_and_normalized_files() {
         let root = std::env::temp_dir().join(format!("qiff-folder-test-{}", std::process::id()));

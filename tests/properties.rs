@@ -12,15 +12,18 @@ use qiff::{
 /// Small alphabet that includes blank lines and a repeated line, so alignment is ambiguous.
 const LINES: [&str; 5] = ["a", "b", "c", "", "a b"];
 
+const ENDINGS: [&str; 3] = ["\n", "\r\n", "\r"];
+
 fn text() -> impl Strategy<Value = String> {
-    (prop::collection::vec(0..LINES.len(), 0..7), any::<bool>()).prop_map(|(picks, newline)| {
-        let mut text = picks
-            .iter()
-            .map(|i| LINES[*i])
-            .collect::<Vec<_>>()
-            .join("\n");
-        if newline && !picks.is_empty() {
-            text.push('\n');
+    // Each line gets its own ending, so mixed files are common; the last line may have none.
+    let line = (0..LINES.len(), 0..ENDINGS.len());
+    (prop::collection::vec(line, 0..7), any::<bool>()).prop_map(|(picks, final_ending)| {
+        let mut text = String::new();
+        for (n, (line, ending)) in picks.iter().enumerate() {
+            text.push_str(LINES[*line]);
+            if final_ending || n + 1 < picks.len() {
+                text.push_str(ENDINGS[*ending]);
+            }
         }
         text
     })
@@ -70,12 +73,11 @@ proptest! {
     /// I3: copying every differing hunk from S to D makes D equal S.
     /// The comparison is recomputed after each copy because ranges go stale.
     #[test]
-    #[ignore = "B01/B02: row order and line endings"]
     fn i3_copying_all_hunks_makes_destination_equal_source(
         mut texts in texts(), source in 0usize..4, destination in 0usize..4,
     ) {
-        let (source, destination) = (source % texts.len(), destination % texts.len());
-        prop_assume!(source != destination);
+        let n = texts.len();
+        let (source, destination) = (source % n, (source + 1 + destination % (n - 1)) % n);
         for _ in 0..64 {
             let c = compare(&texts, false);
             let range = |pane: usize, change: usize| {
@@ -90,19 +92,21 @@ proptest! {
 
     /// I4: a copy changes no byte outside the replaced range.
     #[test]
-    #[ignore = "B02: replace_block rejoins lines with \\n"]
     fn i4_copy_changes_nothing_outside_the_range(
         texts in texts(), source in 0usize..4, destination in 0usize..4, pick in 0usize..8,
     ) {
-        let (source, destination) = (source % texts.len(), destination % texts.len());
-        prop_assume!(source != destination);
+        let n = texts.len();
+        let (source, destination) = (source % n, (source + 1 + destination % (n - 1)) % n);
         let c = compare(&texts, false);
         prop_assume!(!c.changes.is_empty());
         let change = pick % c.changes.len();
         let (start, end) = c.changes[change].ranges[destination];
         let before = &texts[destination];
         let after = c.replace_block(before, destination, change, source);
-        let lines: Vec<&str> = before.split_inclusive('\n').collect();
+        let lines: Vec<String> = qiff::diff::split_with_endings(before)
+            .into_iter()
+            .map(|(content, ending)| format!("{content}{}", ending.as_str()))
+            .collect();
         let head: String = lines[..start].concat();
         let tail: String = lines[end..].concat();
         prop_assert!(after.starts_with(&head), "head changed: {before:?} -> {after:?}");
