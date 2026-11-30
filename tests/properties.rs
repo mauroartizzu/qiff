@@ -120,7 +120,7 @@ proptest! {
     ) {
         let mut w = Workspace::demo(1);
         let View::Files { panes, .. } = &mut w.view else { unreachable!() };
-        *panes = texts.iter().map(|t| Pane { path: None, label: "p".into(), text: t.clone(), saved: t.clone(), checkpoint: t.clone() }).collect();
+        *panes = texts.iter().map(|t| Pane::new(None, "p".into(), t.clone())).collect();
         for (source, destination, pick) in steps {
             let View::Files { panes, .. } = &mut w.view else { unreachable!() };
             let (source, destination) = (source % panes.len(), destination % panes.len());

@@ -255,7 +255,26 @@ impl QiffApp {
         }
     }
 
+    /// True (with a toast) when `pane` could not be decoded and must not be edited.
+    pub(crate) fn refuse_read_only(&mut self, pane: usize) -> bool {
+        let View::Files { panes, .. } = &self.workspace().view else {
+            return false;
+        };
+        let Some(p) = panes.get(pane).filter(|p| p.read_only) else {
+            return false;
+        };
+        let message = format!(
+            "{} is read-only: some of its bytes could not be decoded.",
+            p.label
+        );
+        self.toast(message);
+        true
+    }
+
     pub(crate) fn replace(&mut self, source: usize, destination: usize) {
+        if self.refuse_read_only(destination) {
+            return;
+        }
         let title = {
             let workspace = self.workspace_mut();
             let Some(change) = workspace.selected_change else {
@@ -281,6 +300,9 @@ impl QiffApp {
     }
 
     pub(crate) fn drop_block(&mut self, change: usize, pane: usize) {
+        if self.refuse_read_only(pane) {
+            return;
+        }
         let label = {
             let workspace = self.workspace_mut();
             let View::Files { panes, comparison } = &mut workspace.view else {

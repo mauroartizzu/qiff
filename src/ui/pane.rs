@@ -222,6 +222,7 @@ impl QiffApp {
             return PaneOut::default();
         };
         let comparison: &qiff::diff::FileComparison = comparison;
+        let read_only = panes[pane].read_only;
         let buffer = &mut panes[pane].text;
         let rows = &comparison.rows;
         let width = ui.available_width();
@@ -413,6 +414,7 @@ impl QiffApp {
                     let editor = egui::TextEdit::multiline(buffer)
                         .id_salt(("qiff-editor", ws_id, pane))
                         .font(font.clone())
+                        .interactive(!read_only)
                         .frame(false)
                         .lock_focus(true)
                         .desired_width(content_w - gutter - 8.0)

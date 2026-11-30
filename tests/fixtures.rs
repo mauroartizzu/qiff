@@ -27,3 +27,60 @@ fn regenerate() {
         std::fs::write(dir.join(name), bytes).unwrap();
     }
 }
+
+fn scratch(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("qiff-fixtures-{}-{name}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// B03: loading and saving an untouched file must not change a byte, whatever its encoding.
+#[test]
+fn every_text_fixture_round_trips_through_load_and_save() {
+    let dir = scratch("roundtrip");
+    for (name, bytes) in common::small_fixtures() {
+        let path = dir.join(name);
+        std::fs::write(&path, &bytes).unwrap();
+        if name == "binary.bin" {
+            assert!(
+                qiff::model::load_pane(path, name.into()).is_err(),
+                "binary is refused"
+            );
+            continue;
+        }
+        let mut pane = qiff::model::load_pane(path.clone(), name.into()).unwrap();
+        assert!(!pane.read_only, "{name}");
+        // Edit and revert, so the save path really runs.
+        pane.text.push('x');
+        pane.text.pop();
+        qiff::model::save_pane(&mut pane).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), bytes, "{name}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn undecodable_files_are_read_only_and_never_saved() {
+    let dir = scratch("lossy");
+    let path = dir.join("broken-utf16.txt");
+    let bytes = [0xFF, 0xFE, 0x00, 0xD8, 0x41, 0x00]; // a lone surrogate
+    std::fs::write(&path, bytes).unwrap();
+    let mut pane = qiff::model::load_pane(path.clone(), "broken".into()).unwrap();
+    assert!(pane.read_only);
+    pane.text.push('!');
+    assert!(qiff::model::save_pane(&mut pane).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn text_that_the_encoding_cannot_hold_is_refused_not_corrupted() {
+    let dir = scratch("unencodable");
+    let path = dir.join("latin1.txt");
+    std::fs::write(&path, b"caf\xE9\n").unwrap();
+    let mut pane = qiff::model::load_pane(path.clone(), "latin1".into()).unwrap();
+    pane.text.push_str("日本\n");
+    assert!(qiff::model::save_pane(&mut pane).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"caf\xE9\n");
+    std::fs::remove_dir_all(dir).unwrap();
+}

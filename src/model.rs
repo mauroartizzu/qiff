@@ -1,4 +1,5 @@
 use crate::diff::{compare, Entry, EntryState, FileComparison};
+use crate::text::{self, Format};
 use std::{collections::HashSet, path::PathBuf, sync::mpsc::Sender};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -15,8 +16,24 @@ pub struct Pane {
     pub saved: String,
     /// Text at the last undo point; typing bursts are recorded from here.
     pub checkpoint: String,
+    /// Encoding and byte order mark the file had on disk; saving writes them back.
+    pub format: Format,
+    /// Some bytes could not be decoded, so editing and saving would damage the file.
+    pub read_only: bool,
 }
 impl Pane {
+    pub fn new(path: Option<PathBuf>, label: String, text: String) -> Self {
+        Pane {
+            path,
+            label,
+            saved: text.clone(),
+            checkpoint: text.clone(),
+            text,
+            format: Format::default(),
+            read_only: false,
+        }
+    }
+
     pub fn modified(&self) -> bool {
         self.text != self.saved
     }
@@ -78,13 +95,7 @@ impl Workspace {
         let panes: Vec<_> = texts
             .into_iter()
             .zip(labels)
-            .map(|(text, label)| Pane {
-                path: None,
-                label: label.into(),
-                saved: text.clone(),
-                checkpoint: text.clone(),
-                text,
-            })
+            .map(|(text, label)| Pane::new(None, label.into(), text))
             .collect();
         let comparison = compare(
             &panes.iter().map(|p| p.text.clone()).collect::<Vec<_>>(),
@@ -333,28 +344,7 @@ pub fn from_paths(id: u64, paths: Vec<PathBuf>) -> Result<Workspace, String> {
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "File".into());
     for (path, label) in paths.iter().cloned().zip(display_names(&paths)) {
-        let bytes =
-            std::fs::read(&path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
-        if bytes[..bytes.len().min(4096)].contains(&0) {
-            return Err(format!(
-                "{} looks like a binary file. Qiff compares text files.",
-                path.display()
-            ));
-        }
-        if bytes.len() > 16 * 1024 * 1024 {
-            return Err(format!(
-                "{} is larger than the 16 MB text-file limit.",
-                path.display()
-            ));
-        }
-        let text = String::from_utf8_lossy(&bytes).into_owned();
-        panes.push(Pane {
-            path: Some(path),
-            label,
-            saved: text.clone(),
-            checkpoint: text.clone(),
-            text,
-        });
+        panes.push(load_pane(path, label)?);
     }
     Ok(Workspace {
         id,
@@ -477,13 +467,45 @@ fn glob(pattern: &str, text: &str) -> bool {
     p[pi..].iter().all(|c| *c == '*')
 }
 
+/// Reads one text file, keeping its encoding so it can be written back unchanged.
+pub fn load_pane(path: PathBuf, label: String) -> Result<Pane, String> {
+    let bytes =
+        std::fs::read(&path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
+    // A UTF-16 file is full of NULs; only look for binary data once a BOM has ruled that out.
+    let utf16_bom = bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]);
+    if !utf16_bom && bytes[..bytes.len().min(4096)].contains(&0) {
+        return Err(format!(
+            "{} looks like a binary file. Qiff compares text files.",
+            path.display()
+        ));
+    }
+    if bytes.len() > 16 * 1024 * 1024 {
+        return Err(format!(
+            "{} is larger than the 16 MB text-file limit.",
+            path.display()
+        ));
+    }
+    let decoded = text::decode(&bytes);
+    let mut pane = Pane::new(Some(path), label, decoded.text);
+    pane.format = decoded.format;
+    pane.read_only = decoded.lossy;
+    Ok(pane)
+}
+
 pub fn save_pane(pane: &mut Pane) -> Result<(), String> {
     let Some(path) = &pane.path else {
         pane.saved = pane.text.clone();
         return Ok(());
     };
-    std::fs::write(path, &pane.text)
-        .map_err(|e| format!("Couldn't save {}: {e}", path.display()))?;
+    if pane.read_only {
+        return Err(format!(
+            "{} has bytes that could not be decoded, so it is read-only to protect the file.",
+            path.display()
+        ));
+    }
+    let bytes = text::encode(&pane.text, &pane.format)
+        .map_err(|e| format!("Couldn't save {}: {e}.", path.display()))?;
+    std::fs::write(path, bytes).map_err(|e| format!("Couldn't save {}: {e}", path.display()))?;
     pane.saved = pane.text.clone();
     Ok(())
 }

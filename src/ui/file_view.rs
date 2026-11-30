@@ -152,7 +152,11 @@ impl QiffApp {
                 };
                 let p = &panes[pane];
                 (
-                    p.label.clone(),
+                    if p.read_only {
+                        format!("{} (read-only)", p.label)
+                    } else {
+                        p.label.clone()
+                    },
                     p.path.as_ref().map(|p| p.display().to_string()),
                     p.modified() && p.path.is_some(),
                     panes.iter().map(|p| p.label.clone()).collect::<Vec<_>>(),
