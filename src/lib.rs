@@ -1,3 +1,4 @@
+pub mod align;
 pub mod art;
 pub mod diff;
 pub mod icons;
