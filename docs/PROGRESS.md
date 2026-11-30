@@ -48,3 +48,15 @@ Finding while doing B06: I3 as written in the plan (3-4 inputs) is false. Hunks 
 | B23 | done | same commit as B20 | `highlight_positions_follow_the_laid_out_text` | Spans are positioned with `layout_no_wrap` when the prefix has a tab or non-ASCII; ASCII keeps the fast column math. Wide glyphs are tested through the routing only (the default fonts have no CJK). Not checked visually. |
 
 **Phase 1 status:** B01-B23 are all addressed. Phase 1 exit: every R item has a regression test; I1-I5 run 10,000 cases each (I3 narrowed to two inputs, see above).
+
+## Phase 2: comparison engine and B-C comparison
+
+| Item | Status | Tests | Notes |
+|---|---|---|---|
+| 4.1 alignment separate from colouring | done | `src/align.rs` tests, `tests/modes.rs` | `align::align` has no reference pane; `CompareMode` classifies rows and derives hunks. Hunk ranges come from per-pane line counters, so empty ranges are exact insertion points. |
+| 4.2 N-way alignment | done | plan fixture, order independence, 20k unrelated lines | Progressive profile, unique-line anchors, similarity DP (cap 1.5M cells), Myers with 2 s limit, positional pairing, one refinement pass, `Cancel` token and deadline. Worker uses a 10 s deadline; the token is not yet wired to superseded jobs. |
+| 4.3 modes | done | `tests/modes.rs`, `modes_switch_by_shortcut_and_esc_without_touching_text` | Reference, Pair, Chain, Groups; Focus/Context layout; matrix; Ctrl+click and drag headers; Swap panes. Not done: keeping the cursor line fixed across a mode switch (the selection is cleared instead). |
+| 4.4 copy semantics | done | I3 for 3-4 inputs in pair mode, copy-stays-in-hunk in every mode (10,000 cases each), `copy_to_all_and_insert_are_single_undo_steps` | Replace, insert above/below, copy to all others (one undo step), delete. I3 now holds for 3-4 inputs in Pair mode. |
+| 4.5 ignore options | partly | `ignore_options_make_lines_equal_and_say_so` | Line endings, blank lines, case, three whitespace levels, regex filters, status-bar list, "Equal (filters active)". Not done: named and saved filters (needs preferences), dimmed display of ignored text. |
+
+Frame probe after Phase 2: 4x20k files 2.5 ms, folders 0.20 ms.

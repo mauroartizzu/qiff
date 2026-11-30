@@ -3,7 +3,7 @@ mod dialogs;
 mod file_view;
 mod folder_view;
 mod overview;
-mod pane;
+pub(crate) mod pane;
 mod rail;
 mod start;
 mod status;

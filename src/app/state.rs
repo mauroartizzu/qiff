@@ -82,7 +82,13 @@ pub struct QiffApp {
     pub(crate) conflict: Option<Conflict>,
     /// Change list rows for (workspace id, comparison revision), so they are not rebuilt every frame.
     pub(crate) change_rows_cache: Option<(u64, u64, std::sync::Arc<Vec<ChangeRow>>)>,
+    /// The A..D pair matrix for (workspace id, comparison revision); computed only while it is open.
+    pub(crate) matrix_cache: Option<(u64, u64, std::sync::Arc<PairMatrix>)>,
+    /// First header Ctrl+clicked while choosing a pair.
+    pub(crate) pair_pick: Option<usize>,
 }
+
+pub(crate) type PairMatrix = Vec<Vec<Option<diff::PairStat>>>;
 
 #[derive(Clone)]
 pub(crate) struct Conflict {
@@ -158,6 +164,8 @@ impl QiffApp {
             editor_focused: false,
             conflict: None,
             change_rows_cache: None,
+            matrix_cache: None,
+            pair_pick: None,
         };
         if let Some(paths) = initial.clone().filter(|p| p.len() == 1) {
             // One path is not a comparison yet: open the start screen with it already chosen.

@@ -3,6 +3,7 @@
 
 use crate::app::*;
 use eframe::egui::{self, Key, Modifiers};
+use qiff::diff::CompareMode;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Command {
@@ -10,6 +11,8 @@ pub(crate) enum Command {
     Find,
     CopyLeft,
     CopyRight,
+    Mode(qiff::diff::CompareMode),
+    LeavePair,
 }
 
 pub(crate) struct Binding {
@@ -22,6 +25,12 @@ const CMD: Modifiers = Modifiers::COMMAND;
 const CMD_SHIFT: Modifiers = Modifiers {
     shift: true,
     ..Modifiers::COMMAND
+};
+
+const ALT_SHIFT: Modifiers = Modifiers {
+    alt: true,
+    shift: true,
+    ..Modifiers::NONE
 };
 
 const fn bind(key: Key, modifiers: Modifiers, command: Command) -> Binding {
@@ -53,6 +62,30 @@ pub(crate) const BINDINGS: &[Binding] = &[
     bind(Key::Z, CMD_SHIFT, Command::Do(Action::Redo)),
     bind(Key::Y, CMD, Command::Do(Action::Redo)),
     bind(Key::Z, CMD, Command::Do(Action::Undo)),
+    // Comparison modes (plan 4.3).
+    bind(
+        Key::Num1,
+        ALT_SHIFT,
+        Command::Mode(CompareMode::Reference(0)),
+    ),
+    bind(
+        Key::Num2,
+        ALT_SHIFT,
+        Command::Mode(CompareMode::Reference(1)),
+    ),
+    bind(
+        Key::Num3,
+        ALT_SHIFT,
+        Command::Mode(CompareMode::Reference(2)),
+    ),
+    bind(
+        Key::Num4,
+        ALT_SHIFT,
+        Command::Mode(CompareMode::Reference(3)),
+    ),
+    bind(Key::Num0, ALT_SHIFT, Command::Mode(CompareMode::Chain)),
+    bind(Key::G, ALT_SHIFT, Command::Mode(CompareMode::Groups)),
+    bind(Key::Escape, Modifiers::NONE, Command::LeavePair),
 ];
 
 /// Consumes and returns the commands whose keys were pressed. Undo and redo are left alone while
@@ -97,6 +130,8 @@ impl QiffApp {
                         self.replace(focus, focus - 1);
                     }
                 }
+                Command::Mode(mode) => self.set_mode(mode),
+                Command::LeavePair => self.leave_pair(),
                 Command::CopyRight => {
                     let focus = self.workspace().focused_pane;
                     if focus + 1 < self.workspace().pane_count() {

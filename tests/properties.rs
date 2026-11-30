@@ -74,7 +74,7 @@ proptest! {
     /// The comparison is recomputed after each copy because ranges go stale. This holds for two
     /// inputs (either one may be the reference). With three or four inputs, hunks are defined
     /// against pane A, so a copy between two other panes may realign and never converge (found by
-    /// this test; fixed by pair comparison in Phase 2, item 4.4).
+    /// this test). The 3-4 input version is `i3_pair_mode_converges_...` in tests/modes.rs.
     #[test]
     fn i3_copying_all_hunks_makes_destination_equal_source(
         source_text in text(), destination_text in text(), source_first in any::<bool>(),

@@ -27,6 +27,20 @@ impl QiffApp {
                                 .color(muted()),
                         );
                         ui.separator();
+                        let filters = self.workspace().options.active_filters();
+                        if !filters.is_empty()
+                            && self.workspace().kind() == qiff::model::InputKind::Files
+                        {
+                            ui.label(
+                                RichText::new(format!("Ignoring: {}", filters.join(", ")))
+                                    .size(11.0)
+                                    .color(ink(AMBER)),
+                            )
+                            .on_hover_text(
+                                "Differences hidden by these options still exist in the files.",
+                            );
+                            ui.separator();
+                        }
                         let unsaved = self.workspace().unsaved();
                         if unsaved > 0 {
                             ui.label(

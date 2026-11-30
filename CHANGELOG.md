@@ -6,6 +6,16 @@ The release workflow publishes the section matching the pushed tag as the GitHub
 
 ## [Unreleased]
 
+### Added
+- Comparison modes: Reference A-D, Pair (any two panes, including B and C), Chain and Groups, from the new Compare menu or Alt+Shift+1-4, 0, G. Esc leaves a pair. Pair mode has Focus and Context layouts. Switching modes never edits a file.
+- Ctrl+click two pane headers to compare just those two; drag a header to reorder the panes; Swap panes in the Compare menu.
+- Matrix: differing hunks and matching lines for every pair of inputs; click a cell to open that pair.
+- Take… can replace or insert the source's lines above or below the destination's; Send copies a change to every other pane as one undo step. Every arrow and menu item names its source and destination.
+- Ignore menu: line endings, blank lines, case, trailing / amount of / all whitespace, and regular-expression filters. Active filters are shown in the status bar, and a comparison with nothing left to show reads "Equal (filters active)".
+
+### Changed
+- Panes are aligned with each other, not only against pane A: identical lines added in several panes share a row, and hunks come from the active mode, so copying between any two panes touches only their own hunk. Added the `regex` dependency.
+
 ## [0.3.0] - 2026-11-30
 
 ### Fixed

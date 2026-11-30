@@ -377,4 +377,167 @@ mod ui_tests {
             "undoing every step restores every pane exactly"
         );
     }
+    fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    fn texts(app: &QiffApp) -> Vec<String> {
+        (0..app.workspace().pane_count())
+            .map(|p| pane_text(app, p))
+            .collect()
+    }
+
+    /// Plan 4.3: every mode and layout draws, mode shortcuts and Esc work, and switching modes never edits text.
+    #[test]
+    fn modes_switch_by_shortcut_and_esc_without_touching_text() {
+        let ctx = egui::Context::default();
+        let mut app = QiffApp::new(&ctx, None, false);
+        for _ in 0..3 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        let before = texts(&app);
+        let alt_shift = egui::Modifiers {
+            alt: true,
+            shift: true,
+            ..Default::default()
+        };
+        frame(&mut app, &ctx, vec![key(egui::Key::Num2, alt_shift)]);
+        assert_eq!(
+            app.workspace().options.mode,
+            diff::CompareMode::Reference(1)
+        );
+        frame(&mut app, &ctx, vec![key(egui::Key::G, alt_shift)]);
+        assert_eq!(app.workspace().options.mode, diff::CompareMode::Groups);
+        app.set_mode(diff::CompareMode::Pair(1, 2));
+        assert_eq!(app.workspace().options.mode, diff::CompareMode::Pair(1, 2));
+        for layout in [
+            qiff::model::PairLayout::Context,
+            qiff::model::PairLayout::Focus,
+        ] {
+            app.workspace_mut().pair_layout = layout;
+            app.refresh_comparison();
+            for _ in 0..2 {
+                frame(&mut app, &ctx, vec![]);
+            }
+        }
+        // Esc leaves the pair for the mode that was active before it.
+        frame(
+            &mut app,
+            &ctx,
+            vec![key(egui::Key::Escape, egui::Modifiers::NONE)],
+        );
+        assert_eq!(app.workspace().options.mode, diff::CompareMode::Groups);
+        for mode in [diff::CompareMode::Chain, diff::CompareMode::Reference(3)] {
+            app.set_mode(mode);
+            app.refresh_comparison();
+            frame(&mut app, &ctx, vec![]);
+        }
+        assert_eq!(texts(&app), before, "mode changes never edit a file");
+    }
+
+    /// Plan 4.4: copy B to C in pair mode changes only C, and only the B-C hunk.
+    #[test]
+    fn pair_mode_copy_changes_only_the_destination() {
+        let ctx = egui::Context::default();
+        let mut app = QiffApp::new(&ctx, None, false);
+        let before = texts(&app);
+        app.set_mode(diff::CompareMode::Pair(1, 2));
+        app.refresh_comparison();
+        let View::Files { comparison, .. } = &app.workspace().view else {
+            panic!()
+        };
+        let hunks_before = comparison.changes.len();
+        app.workspace_mut().selected_change = Some(0);
+        app.replace(1, 2);
+        let after = texts(&app);
+        assert_eq!(after[0], before[0]);
+        assert_eq!(after[1], before[1]);
+        assert_eq!(after[3], before[3]);
+        assert_ne!(after[2], before[2]);
+        // That hunk is resolved: the B-C comparison has one hunk fewer.
+        let View::Files { comparison, .. } = &app.workspace().view else {
+            panic!()
+        };
+        assert_eq!(comparison.changes.len() + 1, hunks_before);
+    }
+
+    /// Plan 4.4: "copy to all others" and insert above/below are each one undo step.
+    #[test]
+    fn copy_to_all_and_insert_are_single_undo_steps() {
+        let ctx = egui::Context::default();
+        let mut app = QiffApp::new(&ctx, None, false);
+        let before = texts(&app);
+        app.workspace_mut().selected_change = Some(0);
+        app.copy_to_all(0);
+        let copied = texts(&app);
+        assert!(copied[1] != before[1] && copied[3] != before[3]);
+        assert_eq!(copied[0], before[0]);
+        app.undo(true);
+        assert_eq!(texts(&app), before, "one undo restores every pane");
+        app.undo(false);
+        assert_eq!(texts(&app), copied, "one redo reapplies every pane");
+        app.undo(true);
+        // Insert B's lines above A's.
+        app.workspace_mut().selected_change = Some(0);
+        app.apply_block(1, 0, diff::Splice::SourceFirst);
+        let both = pane_text(&app, 0);
+        assert!(
+            both.contains("backup_count = 5") && both.contains("backup_count = 3"),
+            "{both}"
+        );
+        app.undo(true);
+        assert_eq!(texts(&app), before);
+    }
+
+    /// Dragging or swapping panes only reorders them; history, focus and mode follow the panes.
+    #[test]
+    fn reordering_panes_keeps_text_history_and_mode() {
+        let ctx = egui::Context::default();
+        let mut app = QiffApp::new(&ctx, None, false);
+        let before = texts(&app);
+        app.set_mode(diff::CompareMode::Reference(1));
+        app.refresh_comparison();
+        app.workspace_mut().selected_change = Some(0);
+        app.replace(1, 0);
+        let edited = texts(&app);
+        app.swap_panes(0, 2);
+        let swapped = texts(&app);
+        assert_eq!(
+            swapped,
+            vec![
+                edited[2].clone(),
+                edited[1].clone(),
+                edited[0].clone(),
+                edited[3].clone()
+            ]
+        );
+        assert_eq!(
+            app.workspace().options.mode,
+            diff::CompareMode::Reference(1)
+        );
+        // Undo still reaches the pane that was edited, now in slot 2.
+        app.undo(true);
+        let restored = texts(&app);
+        assert_eq!(restored[2], before[0]);
+        app.move_pane(3, 0);
+        assert_eq!(pane_text(&app, 0), before[3]);
+    }
+
+    #[test]
+    fn arrows_follow_the_comparison_mode() {
+        use crate::ui::pane::arrow_targets;
+        use diff::CompareMode::*;
+        assert_eq!(arrow_targets(Chain, 1, 4), (Some(2), Some(0)));
+        assert_eq!(arrow_targets(Pair(1, 2), 1, 4), (Some(2), None));
+        assert_eq!(arrow_targets(Pair(1, 2), 2, 4), (None, Some(1)));
+        assert_eq!(arrow_targets(Pair(1, 2), 0, 4), (None, None));
+        assert_eq!(arrow_targets(Reference(0), 3, 4), (None, Some(0)));
+        assert_eq!(arrow_targets(Reference(0), 0, 4), (Some(1), None));
+    }
 }

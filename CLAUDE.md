@@ -8,7 +8,8 @@ Rust + egui (eframe 0.32, glow) desktop tool comparing 2–4 files or folders si
 - Screenshot without interaction: `./target/release/qiff --screenshot out.png <paths...>`.
 
 ## Layout
-- `src/diff.rs` – engine: `compare` (N-way line alignment vs pane A, word spans), block replace/delete, `compare_directories` (entries returned in tree order, folders first; folders with differing descendants marked `Modified`).
+- `src/align.rs` – N-way line alignment (anchors, similarity DP, cancel/deadline), no GUI dependency.
+- `src/diff.rs` – engine (rows, hunks and cell colours come from `CompareMode`; `compare_with(texts, &Options)`): `compare` (N-way line alignment vs pane A, word spans), block replace/delete, `compare_directories` (entries returned in tree order, folders first; folders with differing descendants marked `Modified`).
 - `src/model.rs` – `Workspace`/`View`, background `Job`s, `from_paths`, `visible_entries` (fold/filter/search for folder view), `matches_query` (wildcards).
 - `src/app.rs` – `eframe::App::update` and headless `ui_tests`; `src/app/{state,actions,shortcuts}.rs` – `QiffApp` state, actions, shortcut table. `src/ui/{rail,start,toolbar,file_view,pane,overview,change_list,folder_view,dialogs,status}.rs` – screens and widgets (`impl QiffApp` blocks). Items shared between files are `pub(crate)`.
 - `src/theme.rs`, `icons.rs` (vector icons, no emoji), `art.rs`.

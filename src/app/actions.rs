@@ -376,6 +376,12 @@ impl QiffApp {
     }
 
     pub(crate) fn replace(&mut self, source: usize, destination: usize) {
+        self.apply_block(source, destination, diff::Splice::Replace);
+    }
+
+    /// Copies the selected change from `source` into `destination`: replacing the destination's
+    /// lines, or keeping both (source above or below). One undo step.
+    pub(crate) fn apply_block(&mut self, source: usize, destination: usize, how: diff::Splice) {
         if self.refuse_read_only(destination) || self.refuse_stale() {
             return;
         }
@@ -389,18 +395,153 @@ impl QiffApp {
             };
             let before = std::mem::take(&mut panes[destination].text);
             panes[destination].text =
-                comparison.replace_block(&before, destination, change, source);
-            let title = format!(
-                "Replaced change {} in {} with {}",
-                change + 1,
-                panes[destination].label,
-                panes[source].label
-            );
+                comparison.combine_block(&before, destination, change, source, how);
+            let (verb, tail) = match how {
+                diff::Splice::Replace => ("Replaced", "with"),
+                diff::Splice::SourceFirst => ("Inserted", "above the lines in"),
+                diff::Splice::DestinationFirst => ("Inserted", "below the lines in"),
+            };
+            let title = match how {
+                diff::Splice::Replace => format!(
+                    "{verb} change {} in {} {tail} {}",
+                    change + 1,
+                    panes[destination].label,
+                    panes[source].label
+                ),
+                _ => format!(
+                    "{verb} change {} from {} {tail} {}",
+                    change + 1,
+                    panes[source].label,
+                    panes[destination].label
+                ),
+            };
             workspace.record(destination, before, title.clone());
             title
         };
         self.toast(title);
         self.refresh_comparison();
+    }
+
+    /// Copies the selected change from `source` into every other pane as one undo step.
+    pub(crate) fn copy_to_all(&mut self, source: usize) {
+        if self.refuse_stale() {
+            return;
+        }
+        let n = self.workspace().pane_count();
+        let locked = match &self.workspace().view {
+            View::Files { panes, .. } => panes
+                .iter()
+                .enumerate()
+                .any(|(d, p)| d != source && p.read_only),
+            _ => false,
+        };
+        if locked {
+            self.toast("Some panes are read-only; nothing was copied.");
+            return;
+        }
+        let title = {
+            let workspace = self.workspace_mut();
+            let Some(change) = workspace.selected_change else {
+                return;
+            };
+            let View::Files { panes, comparison } = &mut workspace.view else {
+                return;
+            };
+            let label = panes[source].label.clone();
+            // Every destination is computed from the same comparison, so each range is valid.
+            let mut steps = Vec::new();
+            for d in (0..n).filter(|d| *d != source) {
+                let before = std::mem::take(&mut panes[d].text);
+                panes[d].text = comparison.replace_block(&before, d, change, source);
+                steps.push((d, before));
+            }
+            let title = format!(
+                "Copied change {} from {label} to all other panes",
+                change + 1
+            );
+            for (i, (d, before)) in steps.into_iter().enumerate() {
+                if i == 0 {
+                    workspace.record(d, before, title.clone());
+                } else {
+                    workspace.record_joined(d, before, title.clone());
+                }
+            }
+            title
+        };
+        self.toast(title);
+        self.refresh_comparison();
+    }
+
+    /// Every pair compared on its own, recomputed only when the comparison changes.
+    pub(crate) fn pair_matrix(&mut self) -> std::sync::Arc<crate::app::state::PairMatrix> {
+        let id = self.workspace().id;
+        let View::Files { panes, comparison } = &self.workspace().view else {
+            return std::sync::Arc::default();
+        };
+        let revision = comparison.revision;
+        if let Some((cached_id, cached_revision, matrix)) = &self.matrix_cache {
+            if (*cached_id, *cached_revision) == (id, revision) {
+                return matrix.clone();
+            }
+        }
+        let texts: Vec<String> = panes.iter().map(|p| p.text.clone()).collect();
+        let matrix = std::sync::Arc::new(diff::pair_matrix(&texts, &self.workspace().options));
+        self.matrix_cache = Some((id, revision, matrix.clone()));
+        matrix
+    }
+
+    /// Changes which panes are compared and how. Never edits any text.
+    pub(crate) fn set_mode(&mut self, mode: diff::CompareMode) {
+        let panes = self.workspace().pane_count();
+        let mode = mode.clamped(panes);
+        let workspace = self.workspace_mut();
+        if workspace.options.mode == mode {
+            return;
+        }
+        let from = workspace.options.mode;
+        // Leaving a pair returns to what was shown before it, not to the pair itself.
+        workspace.previous_mode = Some(from);
+        workspace.options.mode = mode;
+        workspace.selected_change = None;
+        self.schedule();
+    }
+
+    /// Esc: leave a pair comparison and return to the mode before it.
+    pub(crate) fn leave_pair(&mut self) {
+        if let diff::CompareMode::Pair(..) = self.workspace().options.mode {
+            let back = self
+                .workspace()
+                .previous_mode
+                .filter(|m| !matches!(m, diff::CompareMode::Pair(..)))
+                .unwrap_or(diff::CompareMode::Reference(0));
+            self.set_mode(back);
+        }
+    }
+
+    /// Moves a pane to a new position (drag a header, or swap two panes). Text is untouched.
+    pub(crate) fn move_pane(&mut self, from: usize, to: usize) {
+        let n = self.workspace().pane_count();
+        if from >= n || to >= n || from == to {
+            return;
+        }
+        let mut order: Vec<usize> = (0..n).collect();
+        let moved = order.remove(from);
+        order.insert(to, moved);
+        self.workspace_mut().reorder_panes(&order);
+        self.refresh_comparison();
+        self.schedule();
+    }
+
+    pub(crate) fn swap_panes(&mut self, a: usize, b: usize) {
+        let n = self.workspace().pane_count();
+        if a >= n || b >= n || a == b {
+            return;
+        }
+        let mut order: Vec<usize> = (0..n).collect();
+        order.swap(a, b);
+        self.workspace_mut().reorder_panes(&order);
+        self.refresh_comparison();
+        self.schedule();
     }
 
     pub(crate) fn drop_block(&mut self, change: usize, pane: usize) {

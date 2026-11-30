@@ -112,6 +112,16 @@ pub enum View {
 const MAX_UNDO_STEPS: usize = 200;
 const MAX_UNDO_BYTES: usize = 32 * 1024 * 1024;
 
+/// What a pair comparison shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PairLayout {
+    /// Only the two compared panes.
+    Focus,
+    /// Every pane; the ones not compared are dimmed.
+    #[default]
+    Context,
+}
+
 /// A reversible change to one pane's text: the bytes at `start` that were `old` became `new`.
 /// Only the changed middle is stored, so a 16 MB file with a one-line edit costs a few bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -121,6 +131,8 @@ pub struct Edit {
     old: String,
     new: String,
     pub description: String,
+    /// Part of the same user action as the edit before it: undone and redone together.
+    pub joined: bool,
 }
 
 impl Edit {
@@ -153,6 +165,7 @@ impl Edit {
             old: before[start..before.len() - tail].to_owned(),
             new: after[start..after.len() - tail].to_owned(),
             description,
+            joined: false,
         }
     }
 
@@ -190,6 +203,9 @@ pub struct Workspace {
     pub busy: bool,
     pub last_activity: f64,
     pub options: crate::diff::Options,
+    /// The mode to return to when a pair comparison is left.
+    pub previous_mode: Option<crate::diff::CompareMode>,
+    pub pair_layout: PairLayout,
     pub changes_only: bool,
     pub query: String,
     pub error: Option<String>,
@@ -241,6 +257,8 @@ impl Workspace {
             busy: false,
             last_activity: 0.0,
             options: crate::diff::Options::default(),
+            previous_mode: None,
+            pair_layout: PairLayout::default(),
             changes_only: false,
             query: String::new(),
             error: None,
@@ -316,6 +334,15 @@ impl Workspace {
 
     /// Record an undo step for `pane` whose text was `before`; the pane's current text becomes the new checkpoint.
     pub fn record(&mut self, pane: usize, before: String, description: String) {
+        self.record_step(pane, before, description, false);
+    }
+
+    /// Like [`record`](Self::record), but undone and redone together with the step recorded just before.
+    pub fn record_joined(&mut self, pane: usize, before: String, description: String) {
+        self.record_step(pane, before, description, true);
+    }
+
+    fn record_step(&mut self, pane: usize, before: String, description: String, joined: bool) {
         // A burst on this same pane ended with the text as it was before this action.
         self.commit_open_step(Some((pane, before.as_str())));
         let View::Files { panes, .. } = &mut self.view else {
@@ -328,7 +355,8 @@ impl Workspace {
             return;
         }
         p.checkpoint = p.text.clone();
-        let edit = Edit::between(pane, &before, &p.text, description);
+        let mut edit = Edit::between(pane, &before, &p.text, description);
+        edit.joined = joined;
         self.push_undo(edit);
         self.redo.clear();
         self.last_edit.0 = f64::NEG_INFINITY; // the next keystroke starts a new typing step
@@ -432,6 +460,26 @@ impl Workspace {
 
     fn step(&mut self, back: bool) -> Option<String> {
         self.commit_open_step(None);
+        let (description, mut joined) = self.step_one(back)?;
+        // Edits joined to this one (a copy to every other pane) move together.
+        loop {
+            let more = if back {
+                joined
+            } else {
+                self.redo.last().is_some_and(|e| e.joined)
+            };
+            if !more {
+                break;
+            }
+            match self.step_one(back) {
+                Some((_, j)) => joined = j,
+                None => break,
+            }
+        }
+        Some(description)
+    }
+
+    fn step_one(&mut self, back: bool) -> Option<(String, bool)> {
         let edit = if back {
             self.undo.pop()
         } else {
@@ -450,6 +498,7 @@ impl Workspace {
         }
         p.checkpoint = p.text.clone();
         let description = edit.description.clone();
+        let joined = edit.joined;
         self.focused_pane = edit.pane;
         self.last_edit.0 = f64::NEG_INFINITY;
         if back {
@@ -457,7 +506,54 @@ impl Workspace {
         } else {
             self.undo.push(edit);
         }
-        Some(description)
+        Some((description, joined))
+    }
+
+    /// Puts the panes in a new order: `order[i]` is the old index of the pane that becomes pane `i`.
+    /// Undo history, focus and the comparison mode follow their panes. The comparison must be
+    /// recomputed afterwards.
+    pub fn reorder_panes(&mut self, order: &[usize]) {
+        let View::Files { panes, .. } = &mut self.view else {
+            return;
+        };
+        let n = panes.len();
+        let mut seen = vec![false; n];
+        if order.len() != n
+            || order
+                .iter()
+                .any(|i| *i >= n || std::mem::replace(&mut seen[*i], true))
+        {
+            return;
+        }
+        self.commit_open_step(None);
+        let View::Files { panes, .. } = &mut self.view else {
+            return;
+        };
+        let mut old: Vec<Option<Pane>> = std::mem::take(panes).into_iter().map(Some).collect();
+        *panes = order
+            .iter()
+            .map(|i| old[*i].take().expect("unique"))
+            .collect();
+        let mut new_index = vec![0; n];
+        for (new, old) in order.iter().enumerate() {
+            new_index[*old] = new;
+        }
+        for edit in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+            edit.pane = new_index[edit.pane];
+        }
+        self.focused_pane = new_index[self.focused_pane.min(n - 1)];
+        self.last_edit.1 = new_index[self.last_edit.1.min(n - 1)];
+        self.options.mode = match self.options.mode {
+            crate::diff::CompareMode::Reference(r) if r < n => {
+                crate::diff::CompareMode::Reference(new_index[r])
+            }
+            crate::diff::CompareMode::Pair(a, b) if a < n && b < n => {
+                crate::diff::CompareMode::Pair(new_index[a], new_index[b])
+            }
+            other => other,
+        };
+        self.previous_mode = None;
+        self.selected_change = None;
     }
 
     pub fn schedule(&mut self, sender: &Sender<Job>) {
@@ -529,6 +625,8 @@ pub fn from_paths(id: u64, paths: Vec<PathBuf>) -> Result<Workspace, String> {
             busy: true,
             last_activity: 0.0,
             options: crate::diff::Options::default(),
+            previous_mode: None,
+            pair_layout: PairLayout::default(),
             changes_only: false,
             query: String::new(),
             error: None,
@@ -569,6 +667,8 @@ pub fn from_paths(id: u64, paths: Vec<PathBuf>) -> Result<Workspace, String> {
         busy: true,
         last_activity: 0.0,
         options: crate::diff::Options::default(),
+        previous_mode: None,
+        pair_layout: PairLayout::default(),
         changes_only: false,
         query: String::new(),
         error: None,

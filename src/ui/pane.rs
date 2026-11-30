@@ -124,6 +124,33 @@ pub(crate) fn line_job(
     job
 }
 
+/// Where this pane's arrows copy a block: (to the right, to the left). Follows the comparison mode:
+/// in a pair only the other pane of the pair, against a reference only toward the reference.
+pub(crate) fn arrow_targets(
+    mode: qiff::diff::CompareMode,
+    pane: usize,
+    n: usize,
+) -> (Option<usize>, Option<usize>) {
+    use qiff::diff::CompareMode;
+    let toward = |t: usize| {
+        if t > pane {
+            (Some(t), None)
+        } else {
+            (None, Some(t))
+        }
+    };
+    match mode {
+        CompareMode::Pair(a, b) if pane == a => toward(b),
+        CompareMode::Pair(a, b) if pane == b => toward(a),
+        CompareMode::Pair(..) => (None, None),
+        CompareMode::Reference(r) if pane != r => toward(r),
+        _ => (
+            (pane + 1 < n).then_some(pane + 1),
+            (pane > 0).then(|| pane - 1),
+        ),
+    }
+}
+
 /// Meld-style block actions at the first row of each visible change: copy left, delete here, copy right.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn chunk_actions(
@@ -136,8 +163,21 @@ pub(crate) fn chunk_actions(
     pane: usize,
     panes_total: usize,
     selected: Option<usize>,
+    labels: &[String],
 ) -> Option<Chunk> {
     let mut action = None;
+    let (right_to, left_to) = arrow_targets(comparison.mode, pane, panes_total);
+    let name = |i: usize| {
+        labels
+            .get(i)
+            .cloned()
+            .unwrap_or_else(|| pane_letter(i).to_string())
+    };
+    // Only panes that take part in the comparison can lose lines to a delete.
+    let takes_part = match comparison.mode {
+        qiff::diff::CompareMode::Pair(a, b) => pane == a || pane == b,
+        _ => true,
+    };
     let size = Vec2::new(20.0, (line_h - 4.0).max(14.0));
     let first = comparison
         .changes
@@ -167,25 +207,25 @@ pub(crate) fn chunk_actions(
         for (icon, tip, act) in [
             (
                 Icon::Right,
-                "Copy this block to the pane on the right",
-                (pane + 1 < panes_total).then(|| Chunk::Copy {
+                right_to.map(|to| format!("Copy this block from {} to {}", name(pane), name(to))),
+                right_to.map(|to| Chunk::Copy {
                     change,
                     from: pane,
-                    to: pane + 1,
+                    to,
                 }),
             ),
             (
                 Icon::Difference,
-                "Delete this block from this pane",
-                has_lines.then_some(Chunk::Drop { change, pane }),
+                Some(format!("Delete this block from {}", name(pane))),
+                (has_lines && takes_part).then_some(Chunk::Drop { change, pane }),
             ),
             (
                 Icon::Left,
-                "Copy this block to the pane on the left",
-                (pane > 0).then(|| Chunk::Copy {
+                left_to.map(|to| format!("Copy this block from {} to {}", name(pane), name(to))),
+                left_to.map(|to| Chunk::Copy {
                     change,
                     from: pane,
-                    to: pane - 1,
+                    to,
                 }),
             ),
         ] {
@@ -202,7 +242,7 @@ pub(crate) fn chunk_actions(
                     Sense::click(),
                 )
                 .on_hover_cursor(egui::CursorIcon::Default)
-                .on_hover_text(tip);
+                .on_hover_text(tip.unwrap_or_default());
             let strong = response.hovered() || selected == Some(change);
             ui.painter().rect(
                 rect,
@@ -269,6 +309,7 @@ impl QiffApp {
         let comparison: &qiff::diff::FileComparison = comparison;
         let revision = comparison.revision;
         let read_only = panes[pane].read_only;
+        let labels: Vec<String> = panes.iter().map(|p| p.label.clone()).collect();
         let buffer = &mut panes[pane].text;
         let rows = &comparison.rows;
         let width = ui.available_width();
@@ -307,7 +348,15 @@ impl QiffApp {
                         origin + Vec2::new(0.0, tops[index]),
                         Vec2::new(content_w, tops[index + 1] - tops[index]),
                     );
-                    let tint = state_tint(cell.state);
+                    let tint = match (comparison.mode, cell.group) {
+                        // Groups mode: one colour per variant, so identical panes read as a set.
+                        (qiff::diff::CompareMode::Groups, Some(g))
+                            if row.change.is_some() && cell.state != CellState::Missing =>
+                        {
+                            pane_color(g as usize)
+                        }
+                        _ => state_tint(cell.state),
+                    };
                     if cell.state == CellState::Missing {
                         painter.rect_filled(rect, 0.0, tint.gamma_multiply(0.08));
                     } else if cell.state != CellState::Same {
@@ -503,6 +552,7 @@ impl QiffApp {
                     pane,
                     panes_total,
                     selected,
+                    &labels,
                 );
             });
         out.offset = scroll.state.offset.y;

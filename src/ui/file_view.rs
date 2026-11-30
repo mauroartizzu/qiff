@@ -3,7 +3,8 @@ use eframe::egui::{
     self, Align, Color32, FontId, Layout, Pos2, Rect, RichText, Sense, Stroke, Vec2,
 };
 use qiff::{
-    model::{InputKind, View},
+    diff::{CompareMode, Splice},
+    model::{InputKind, PairLayout, View},
     theme::{self, *},
 };
 
@@ -30,7 +31,22 @@ impl QiffApp {
     pub(crate) fn file_workspace(&mut self, ui: &mut egui::Ui) {
         let area = ui.available_rect_before_wrap();
         ui.allocate_rect(area, Sense::hover());
-        let n = self.workspace().pane_count().max(1);
+        let total = self.workspace().pane_count().max(1);
+        let (mode, layout) = {
+            let w = self.workspace();
+            match &w.view {
+                View::Files { comparison, .. } => (comparison.mode, w.pair_layout),
+                _ => (CompareMode::default(), w.pair_layout),
+            }
+        };
+        // Focus layout shows only the two panes being compared.
+        let shown: Vec<usize> = match (mode, layout) {
+            (CompareMode::Pair(a, b), PairLayout::Focus) if a < total && b < total => {
+                vec![a.min(b), a.max(b)]
+            }
+            _ => (0..total).collect(),
+        };
+        let n = shown.len();
         let gap = 6.0;
         let side = if area.width() > 1300.0 { 220.0 } else { 0.0 };
         let map = if self.workspace().show_map { 18.0 } else { 0.0 };
@@ -114,12 +130,15 @@ impl QiffApp {
         let mut new_scroll = None;
         let mut clicked = None;
         let mut take = None;
+        let mut send_all = None;
+        let mut pick_pair = None;
         let mut save_pane = None;
         let mut chunk = None;
         let mut edited_any = false;
         let mut edited_panes = Vec::new();
-        for pane in 0..n {
-            let rect = pane_rect(pane);
+        let mut reorder = None;
+        for (slot, &pane) in shown.iter().enumerate() {
+            let rect = pane_rect(slot);
             let focused = self.workspace().focused_pane == pane;
             ui.painter().rect(
                 rect,
@@ -172,33 +191,71 @@ impl QiffApp {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     theme::compact(ui);
                     let has_change = self.workspace().selected_change.is_some();
-                    ui.add_enabled_ui(has_change, |ui| {
+                    // In a pair comparison only the two compared panes take part.
+                    let sources: Vec<usize> = match mode {
+                        CompareMode::Pair(x, y) if pane == x => vec![y],
+                        CompareMode::Pair(x, y) if pane == y => vec![x],
+                        CompareMode::Pair(..) => Vec::new(),
+                        _ => (0..labels.len()).filter(|s| *s != pane).collect(),
+                    };
+                    ui.add_enabled_ui(has_change && !sources.is_empty(), |ui| {
                         ui.menu_button("Take…", |ui| {
                             ui.label(
-                                RichText::new("Replace the selected change here with:")
-                                    .size(11.0)
-                                    .color(muted()),
+                                RichText::new(format!(
+                                    "Into {}, from the selected change:",
+                                    labels[pane]
+                                ))
+                                .size(11.0)
+                                .color(muted()),
                             );
-                            for (source, source_label) in labels.iter().enumerate() {
-                                if source == pane {
-                                    continue;
-                                }
-                                if ui
-                                    .button(
-                                        RichText::new(source_label).color(ink(pane_color(source))),
-                                    )
-                                    .clicked()
-                                {
-                                    take = Some((source, pane));
-                                    ui.close();
-                                }
+                            for &source in &sources {
+                                ui.menu_button(
+                                    RichText::new(format!("From {}", labels[source]))
+                                        .color(ink(pane_color(source))),
+                                    |ui| {
+                                        for (how, text) in [
+                                            (
+                                                Splice::Replace,
+                                                format!("Replace {}'s lines with {}'s", labels[pane], labels[source]),
+                                            ),
+                                            (
+                                                Splice::SourceFirst,
+                                                format!("Insert {}'s lines above {}'s", labels[source], labels[pane]),
+                                            ),
+                                            (
+                                                Splice::DestinationFirst,
+                                                format!("Insert {}'s lines below {}'s", labels[source], labels[pane]),
+                                            ),
+                                        ] {
+                                            if ui.button(text).clicked() {
+                                                take = Some((source, pane, how));
+                                                ui.close();
+                                            }
+                                        }
+                                    },
+                                );
                             }
                         })
                         .response
                         .on_hover_text(
-                            "Copy the selected change from any other pane into this one",
+                            "Copy the selected change from another pane into this one",
                         );
                     });
+                    ui.add_enabled_ui(
+                        has_change && !matches!(mode, CompareMode::Pair(..)) && labels.len() > 2,
+                        |ui| {
+                            if ui
+                                .add(theme::button("Send"))
+                                .on_hover_text(format!(
+                                    "Replace the selected change in every other pane with {}'s",
+                                    labels[pane]
+                                ))
+                                .clicked()
+                            {
+                                send_all = Some(pane);
+                            }
+                        },
+                    );
                     // qiff never autosaves: say plainly whether this pane matches its file.
                     if modified {
                         if ui
@@ -229,18 +286,36 @@ impl QiffApp {
                                     .strong()
                                     .color(ink(pane_color(pane))),
                             )
-                            .sense(Sense::click())
+                            .sense(Sense::click_and_drag())
                             .truncate(),
                         );
-                        if name
-                            .on_hover_text(path.unwrap_or_else(|| label.clone()))
-                            .clicked()
-                        {
-                            self.workspace_mut().focused_pane = pane;
+                        name.dnd_set_drag_payload(pane);
+                        let name = name.on_hover_text(format!(
+                            "{}\nCtrl+click two headers to compare just those two. Drag a header to reorder the panes.",
+                            path.unwrap_or_else(|| label.clone())
+                        ));
+                        if name.clicked() {
+                            if ui.input(|i| i.modifiers.command) {
+                                pick_pair = Some(pane);
+                            } else {
+                                self.workspace_mut().focused_pane = pane;
+                            }
                         }
                     });
                 },
             );
+            let target = ui.interact(header, ui.id().with(("header-drop", pane)), Sense::hover());
+            if target.dnd_hover_payload::<usize>().is_some() {
+                ui.painter().rect_stroke(
+                    header,
+                    7.0,
+                    Stroke::new(2.0_f32, ACCENT),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            if let Some(from) = target.dnd_release_payload::<usize>() {
+                reorder = Some((*from, pane));
+            }
             let body = Rect::from_min_max(
                 Pos2::new(rect.left() + 1.0, header.bottom()),
                 rect.max - Vec2::splat(1.0),
@@ -250,7 +325,8 @@ impl QiffApp {
                     .max_rect(body)
                     .layout(Layout::top_down(Align::Min)),
                 |ui| {
-                    let out = self.pane_body(ui, pane, n, &tops, line_h, gutter, char_w, scroll_y);
+                    let out =
+                        self.pane_body(ui, pane, total, &tops, line_h, gutter, char_w, scroll_y);
                     if (out.offset - scroll_y).abs() > 0.5 && new_scroll.is_none() {
                         new_scroll = Some(out.offset);
                     }
@@ -270,6 +346,13 @@ impl QiffApp {
                     }
                 },
             );
+            // Context layout: panes outside the compared pair stay visible but recede.
+            if let CompareMode::Pair(a, b) = mode {
+                if pane != a && pane != b {
+                    ui.painter()
+                        .rect_filled(rect.shrink(1.0), 8.0, bg().gamma_multiply(0.62));
+                }
+            }
         }
         let mut x = area.left() + n as f32 * (pane_w + gap);
         if map > 0.0 {
@@ -324,9 +407,29 @@ impl QiffApp {
             let ctx = ui.ctx().clone();
             self.action(Action::Save, &ctx);
         }
-        if let Some((source, destination)) = take {
+        if let Some((source, destination, how)) = take {
             self.workspace_mut().focused_pane = destination;
-            self.replace(source, destination);
+            self.apply_block(source, destination, how);
+        }
+        if let Some(source) = send_all {
+            self.copy_to_all(source);
+        }
+        if let Some((from, to)) = reorder {
+            self.move_pane(from, to);
+        }
+        // Ctrl+click two headers: compare just those two.
+        if let Some(pane) = pick_pair {
+            match self.pair_pick.take() {
+                Some(first) if first != pane => self.set_mode(CompareMode::Pair(first, pane)),
+                Some(_) => {}
+                None => {
+                    self.pair_pick = Some(pane);
+                    self.toast(format!(
+                        "{} chosen. Ctrl+click another header to compare the two.",
+                        pane_letter(pane)
+                    ));
+                }
+            }
         }
     }
 }
