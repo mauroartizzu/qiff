@@ -1,0 +1,10 @@
+mod change_list;
+mod dialogs;
+mod file_view;
+mod folder_view;
+mod overview;
+mod pane;
+mod rail;
+mod start;
+mod status;
+mod toolbar;

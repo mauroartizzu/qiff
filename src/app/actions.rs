@@ -1,0 +1,332 @@
+use crate::app::*;
+use eframe::egui::{self};
+use qiff::model::{self, InputKind, View, Workspace};
+
+impl QiffApp {
+    pub(crate) fn action(&mut self, action: Action, ctx: &egui::Context) {
+        match action {
+            Action::NewComparison => self.nav = Nav::Workspaces,
+            Action::Save => {
+                let focused = self.workspace().focused_pane;
+                let result = match &mut self.workspace_mut().view {
+                    View::Files { panes, .. } => model::save_pane(&mut panes[focused]),
+                    _ => Err("Folder comparisons have no edited file to save here.".into()),
+                };
+                self.handle_save_result(result);
+            }
+            Action::SaveAll => {
+                let result = match &mut self.workspace_mut().view {
+                    View::Files { panes, .. } => panes.iter_mut().try_for_each(model::save_pane),
+                    _ => Ok(()),
+                };
+                self.handle_save_result(result);
+            }
+            Action::Reload => {
+                if self.workspace().unsaved() > 0 {
+                    self.pending = Some(Pending::Reload(self.workspace().id));
+                    return;
+                }
+                let paths = self.workspace().paths();
+                if paths.len() == self.workspace().pane_count() {
+                    match model::from_paths(self.workspace().id, paths) {
+                        Ok(mut workspace) => {
+                            workspace.show_map = self.workspace().show_map;
+                            self.workspaces[self.active] = workspace;
+                            self.schedule();
+                            self.toast("Reloaded from disk");
+                        }
+                        Err(e) => self.toast(e),
+                    }
+                } else {
+                    self.toast("The example has no files on disk. Open a comparison to reload.");
+                }
+            }
+            Action::Next => self.navigate(1),
+            Action::Previous => self.navigate(-1),
+            Action::ToggleMap => {
+                let value = !self.workspace().show_map;
+                self.workspace_mut().show_map = value;
+            }
+            Action::SaveAs => {
+                if let Some(path) = rfd::FileDialog::new().set_title("Save pane as").save_file() {
+                    let focused = self.workspace().focused_pane;
+                    let result = if let View::Files { panes, .. } = &mut self.workspace_mut().view {
+                        panes[focused].path = Some(path);
+                        model::save_pane(&mut panes[focused])
+                    } else {
+                        Ok(())
+                    };
+                    self.handle_save_result(result);
+                }
+            }
+            Action::NextPane => {
+                let n = self.workspace().pane_count();
+                let current = self.workspace().focused_pane;
+                self.workspace_mut().focused_pane = (current + 1) % n;
+            }
+            Action::PrevPane => {
+                let n = self.workspace().pane_count();
+                let current = self.workspace().focused_pane;
+                self.workspace_mut().focused_pane = (current + n - 1) % n;
+            }
+            Action::Close => {
+                let _ = ctx;
+                self.close_workspace(self.active, false);
+            }
+            Action::Undo => self.undo(true),
+            Action::Redo => self.undo(false),
+        }
+    }
+
+    /// Close a tab; with unsaved edits (and no `force`) ask first. Closing the last tab opens the start screen.
+    pub(crate) fn close_workspace(&mut self, index: usize, force: bool) {
+        let Some(workspace) = self.workspaces.get(index) else {
+            return;
+        };
+        if !force && workspace.unsaved() > 0 {
+            self.pending = Some(Pending::Close(workspace.id));
+            return;
+        }
+        self.workspaces.remove(index);
+        if self.workspaces.is_empty() {
+            self.workspaces.push(Workspace::demo(self.next_id));
+            self.next_id += 1;
+            self.nav = Nav::Workspaces;
+        }
+        if self.active > index || self.active >= self.workspaces.len() {
+            self.active = self.active.saturating_sub(1);
+        }
+    }
+
+    pub(crate) fn handle_save_result(&mut self, result: Result<(), String>) {
+        match result {
+            Ok(()) => {
+                self.toast("Saved");
+                self.schedule();
+                // A saved file may sit inside an open folder comparison: rescan those.
+                for workspace in self
+                    .workspaces
+                    .iter_mut()
+                    .filter(|w| w.kind() == InputKind::Folders)
+                {
+                    workspace.schedule(&self.jobs);
+                }
+            }
+            Err(e) => self.toast(e),
+        }
+    }
+
+    /// Save every modified pane of one workspace.
+    pub(crate) fn save_workspace(&mut self, id: u64) -> Result<(), String> {
+        let Some(workspace) = self.workspaces.iter_mut().find(|w| w.id == id) else {
+            return Ok(());
+        };
+        match &mut workspace.view {
+            View::Files { panes, .. } => panes
+                .iter_mut()
+                .filter(|p| p.modified())
+                .try_for_each(model::save_pane),
+            _ => Ok(()),
+        }
+    }
+
+    /// The user answered the unsaved-changes dialog: `save` first, or discard.
+    pub(crate) fn resolve_pending(&mut self, save: bool, ctx: &egui::Context) {
+        let Some(pending) = self.pending.take() else {
+            return;
+        };
+        if save {
+            let ids: Vec<u64> = match pending {
+                Pending::Close(id) | Pending::Reload(id) => vec![id],
+                Pending::Quit => self.workspaces.iter().map(|w| w.id).collect(),
+            };
+            if let Err(e) = ids.into_iter().try_for_each(|id| self.save_workspace(id)) {
+                self.toast(e);
+                return;
+            }
+        }
+        match pending {
+            Pending::Close(id) => {
+                if let Some(index) = self.workspaces.iter().position(|w| w.id == id) {
+                    self.close_workspace(index, true);
+                }
+            }
+            Pending::Reload(id) => {
+                if let Some(index) = self.workspaces.iter().position(|w| w.id == id) {
+                    if let View::Files { panes, .. } = &mut self.workspaces[index].view {
+                        for pane in panes.iter_mut() {
+                            pane.text = pane.saved.clone();
+                        }
+                    }
+                    self.active = index;
+                    self.action(Action::Reload, ctx);
+                }
+            }
+            Pending::Quit => {
+                self.quit_confirmed = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+    }
+
+    /// Undo (`back`) or redo the last block action or typing step.
+    pub(crate) fn undo(&mut self, back: bool) {
+        let workspace = self.workspace_mut();
+        match if back {
+            workspace.undo()
+        } else {
+            workspace.redo()
+        } {
+            Some(description) => {
+                self.toast(format!(
+                    "{}: {description}",
+                    if back { "Undone" } else { "Redone" }
+                ));
+                self.schedule();
+            }
+            None => self.toast(if back {
+                "Nothing to undo"
+            } else {
+                "Nothing to redo"
+            }),
+        }
+    }
+
+    pub(crate) fn navigate(&mut self, direction: i32) {
+        let workspace = self.workspace_mut();
+        match &workspace.view {
+            View::Files { comparison, .. } => {
+                if let Some(next) = comparison.next_change(workspace.selected_change, direction) {
+                    workspace.selected_change = Some(next);
+                    workspace.scroll_to_change = true;
+                }
+            }
+            View::Folders { entries, .. } => {
+                let candidates: Vec<_> = model::visible_entries(
+                    entries,
+                    &workspace.collapsed,
+                    workspace.changes_only,
+                    &workspace.query,
+                )
+                .into_iter()
+                .filter(|i| !entries[*i].directory)
+                .collect();
+                if !candidates.is_empty() {
+                    let current = workspace
+                        .selected_entry
+                        .and_then(|selected| candidates.iter().position(|i| *i == selected));
+                    let position = match (current, direction < 0) {
+                        (None, true) => candidates.len() - 1,
+                        (None, false) => 0,
+                        (Some(i), true) => (i + candidates.len() - 1) % candidates.len(),
+                        (Some(i), false) => (i + 1) % candidates.len(),
+                    };
+                    workspace.selected_entry = Some(candidates[position]);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn open_selected_entry(&mut self) {
+        let Some(selected) = self.workspace().selected_entry else {
+            return;
+        };
+        let View::Folders { roots, entries } = &self.workspace().view else {
+            return;
+        };
+        let Some(entry) = entries.get(selected) else {
+            return;
+        };
+        if entry.directory {
+            self.toast(
+                "Folders are already scanned recursively. Choose a file to compare its contents.",
+            );
+            return;
+        }
+        let paths: Vec<_> = roots
+            .iter()
+            .map(|root| root.join(&entry.relative))
+            .filter(|path| path.is_file())
+            .collect();
+        if paths.len() >= 2 {
+            self.open_paths(paths);
+        } else {
+            self.toast("This file exists in only one folder; add another copy to compare it.");
+        }
+    }
+
+    pub(crate) fn replace(&mut self, source: usize, destination: usize) {
+        let title = {
+            let workspace = self.workspace_mut();
+            let Some(change) = workspace.selected_change else {
+                return;
+            };
+            let View::Files { panes, comparison } = &mut workspace.view else {
+                return;
+            };
+            let before = std::mem::take(&mut panes[destination].text);
+            panes[destination].text =
+                comparison.replace_block(&before, destination, change, source);
+            let title = format!(
+                "Replaced change {} in {} with {}",
+                change + 1,
+                panes[destination].label,
+                panes[source].label
+            );
+            workspace.record(destination, before, title.clone());
+            title
+        };
+        self.toast(title);
+        self.schedule();
+    }
+
+    pub(crate) fn drop_block(&mut self, change: usize, pane: usize) {
+        let label = {
+            let workspace = self.workspace_mut();
+            let View::Files { panes, comparison } = &mut workspace.view else {
+                return;
+            };
+            let before = std::mem::take(&mut panes[pane].text);
+            panes[pane].text = comparison.delete_block(&before, pane, change);
+            let label = format!("Deleted change {} from {}", change + 1, panes[pane].label);
+            workspace.record(pane, before, label.clone());
+            workspace.focused_pane = pane;
+            label
+        };
+        self.toast(label);
+        self.schedule();
+    }
+
+    pub(crate) fn change_rows(&self) -> Vec<ChangeRow> {
+        let View::Files { comparison, .. } = &self.workspace().view else {
+            return Vec::new();
+        };
+        let mut counts = vec![0; comparison.changes.len()];
+        for change in comparison.rows.iter().filter_map(|r| r.change) {
+            counts[change] += 1;
+        }
+        comparison
+            .changes
+            .iter()
+            .enumerate()
+            .map(|(index, change)| {
+                let preview = comparison
+                    .rows
+                    .get(change.row)
+                    .and_then(|r| r.cells.iter().find_map(|c| c.text.as_deref()))
+                    .unwrap_or("Change")
+                    .to_owned();
+                ChangeRow {
+                    index,
+                    count: counts[index],
+                    preview,
+                    panes: change
+                        .ranges
+                        .iter()
+                        .map(|range| range.0 != range.1)
+                        .collect(),
+                }
+            })
+            .collect()
+    }
+}
