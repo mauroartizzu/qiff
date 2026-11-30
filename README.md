@@ -3,6 +3,8 @@
 
   # qiff
 
+  <sub>/kwɪf/ · rhymes with <i>diff</i> · <a href="#the-name">why the name?</a></sub>
+
   **See every side. Compare and merge up to four files or folders at once.**
 
   [![CI](https://github.com/mauroartizzu/qiff/actions/workflows/ci.yml/badge.svg)](https://github.com/mauroartizzu/qiff/actions/workflows/ci.yml)
@@ -127,6 +129,12 @@ QIFF_LIGHT=1 cargo run                       # light theme
 Source layout: `src/diff.rs` (alignment engine), `src/model.rs` (workspaces, files, saving), `src/app.rs` + `src/app_impl.rs` (UI), `src/theme.rs`, `src/icons.rs`, `src/art.rs`.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow, [SECURITY.md](SECURITY.md) to report a vulnerability, and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
+
+## The name
+
+qiff is pronounced **/kwɪf/**, like *quiff*: the English word for a tuft of hair swept up at the front.
+That tuft is where the whole identity comes from: the mascot is a cockatoo with a colourful quiff.
+And it rhymes with *diff*, which is what it does.
 
 ## License
 
