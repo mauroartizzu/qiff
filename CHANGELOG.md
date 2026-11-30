@@ -6,6 +6,9 @@ The release workflow publishes the section matching the pushed tag as the GitHub
 
 ## [Unreleased]
 
+### Changed
+- Pane colours now come from the mascot's four crest feathers: blue, green, orange and yellow.
+
 ## [0.2.4] - 2026-11-30
 
 ### Changed

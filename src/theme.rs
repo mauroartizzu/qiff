@@ -20,7 +20,6 @@ theme_color!(FAINT, 0x686477, 0x938699);
 theme_color!(BORDER, 0x363d51, 0xdad1df);
 pub const ACCENT: Color32 = Color32::from_rgb(148, 142, 255);
 pub const TEAL: Color32 = Color32::from_rgb(98, 216, 190);
-pub const VIOLET: Color32 = Color32::from_rgb(215, 153, 244);
 pub const AMBER: Color32 = Color32::from_rgb(246, 192, 121);
 pub const BRAND_WASH: Color32 = Color32::from_rgb(45, 39, 68);
 pub const INSERT_BG: Color32 = Color32::from_rgb(26, 48, 43);
@@ -79,9 +78,15 @@ pub fn configure(ctx: &egui::Context, light: bool) {
     ctx.set_style(style);
 }
 
-pub fn pane_color(index: usize) -> Color32 {
-    match index { 0 => ACCENT, 1 => TEAL, 2 => VIOLET, _ => AMBER }
-}
+/// One colour per pane, taken from the mascot's four crest feathers (assets/brand-02.png), left to right.
+/// The artwork blue (0x3d5afe) is lifted a little so pane names stay readable on the dark theme.
+pub const FEATHERS: [Color32; 4] = [
+    Color32::from_rgb(0x5b, 0x74, 0xff), // blue
+    Color32::from_rgb(0x12, 0xb4, 0x8b), // green
+    Color32::from_rgb(0xff, 0x6b, 0x35), // orange
+    Color32::from_rgb(0xff, 0xc4, 0x3d), // yellow
+];
+pub fn pane_color(index: usize) -> Color32 { FEATHERS[index.min(3)] }
 pub fn pane_letter(index: usize) -> char { (b'A' + index.min(3) as u8) as char }
 
 /// Every button shares one shape: bordered, RADIUS corners, BUTTON_H tall.

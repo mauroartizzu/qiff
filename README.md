@@ -133,8 +133,12 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow, [SECURITY.md](SECURITY.
 ## The name
 
 qiff is pronounced **/kwɪf/**, like *quiff*: the English word for a tuft of hair swept up at the front.
-That tuft is where the whole identity comes from: the mascot is a cockatoo with a colourful quiff.
-And it rhymes with *diff*, which is what it does.
+That tuft is where the whole identity comes from: the mascot is a cockatoo with a colourful quiff,
+and each of its four feathers gives its colour to one of the four panes.
+
+Flip the **q** upside down and it becomes a **d**: qiff is a *diff* seen from another side.
+
+It is also a recursive acronym: **qiff is finally four-way**.
 
 ## License
 
