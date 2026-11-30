@@ -109,6 +109,74 @@ pub enum View {
     },
 }
 
+const MAX_UNDO_STEPS: usize = 200;
+const MAX_UNDO_BYTES: usize = 32 * 1024 * 1024;
+
+/// A reversible change to one pane's text: the bytes at `start` that were `old` became `new`.
+/// Only the changed middle is stored, so a 16 MB file with a one-line edit costs a few bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Edit {
+    pub pane: usize,
+    start: usize,
+    old: String,
+    new: String,
+    pub description: String,
+}
+
+impl Edit {
+    /// The edit that turns `before` into `after`.
+    pub fn between(pane: usize, before: &str, after: &str, description: String) -> Edit {
+        let mut start = before
+            .bytes()
+            .zip(after.bytes())
+            .take_while(|(a, b)| a == b)
+            .count();
+        while !before.is_char_boundary(start) || !after.is_char_boundary(start) {
+            start -= 1;
+        }
+        let max_tail = before.len().min(after.len()) - start;
+        let mut tail = before
+            .bytes()
+            .rev()
+            .zip(after.bytes().rev())
+            .take(max_tail)
+            .take_while(|(a, b)| a == b)
+            .count();
+        while !before.is_char_boundary(before.len() - tail)
+            || !after.is_char_boundary(after.len() - tail)
+        {
+            tail -= 1;
+        }
+        Edit {
+            pane,
+            start,
+            old: before[start..before.len() - tail].to_owned(),
+            new: after[start..after.len() - tail].to_owned(),
+            description,
+        }
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.old.len() + self.new.len()
+    }
+
+    /// Undo (`back`) or redo this edit on `text`. Returns false, leaving `text` alone, if the text is
+    /// not what the edit expects.
+    fn apply(&self, text: &mut String, back: bool) -> bool {
+        let (from, to) = if back {
+            (&self.new, &self.old)
+        } else {
+            (&self.old, &self.new)
+        };
+        let end = self.start + from.len();
+        if text.get(self.start..end) != Some(from.as_str()) {
+            return false;
+        }
+        text.replace_range(self.start..end, to);
+        true
+    }
+}
+
 pub struct Workspace {
     pub id: u64,
     pub title: String,
@@ -134,8 +202,11 @@ pub struct Workspace {
     pub scan_hidden: usize,
     pub scan_errors: Vec<String>,
     /// Undo history for block actions and typing: (pane, text before, description).
-    pub undo: Vec<(usize, String, String)>,
-    pub redo: Vec<(usize, String, String)>,
+    pub undo: Vec<Edit>,
+    pub redo: Vec<Edit>,
+    /// A typing burst in progress: (pane, text before the burst, description). It becomes an
+    /// [`Edit`] when the next step starts or on undo, once its final text is known.
+    pub open_step: Option<(usize, String, String)>,
     /// Time and pane of the last keystroke, to group typing into undo steps.
     pub last_edit: (f64, usize),
 }
@@ -184,6 +255,7 @@ impl Workspace {
             scan_errors: Vec::new(),
             undo: Vec::new(),
             redo: Vec::new(),
+            open_step: None,
             last_edit: (f64::NEG_INFINITY, 0),
         }
     }
@@ -246,6 +318,8 @@ impl Workspace {
 
     /// Record an undo step for `pane` whose text was `before`; the pane's current text becomes the new checkpoint.
     pub fn record(&mut self, pane: usize, before: String, description: String) {
+        // A burst on this same pane ended with the text as it was before this action.
+        self.commit_open_step(Some((pane, before.as_str())));
         let View::Files { panes, .. } = &mut self.view else {
             return;
         };
@@ -256,10 +330,8 @@ impl Workspace {
             return;
         }
         p.checkpoint = p.text.clone();
-        self.undo.push((pane, before, description));
-        if self.undo.len() > 200 {
-            self.undo.remove(0);
-        } // ponytail: whole-text snapshots, bounded; diffs if memory matters
+        let edit = Edit::between(pane, &before, &p.text, description);
+        self.push_undo(edit);
         self.redo.clear();
         self.last_edit.0 = f64::NEG_INFINITY; // the next keystroke starts a new typing step
     }
@@ -271,14 +343,20 @@ impl Workspace {
         if !new_step {
             return;
         }
+        // The keystroke is already in the pane's text; the previous burst on this pane ended at the checkpoint.
+        let checkpoint = match &self.view {
+            View::Files { panes, .. } => panes.get(pane).map(|p| p.checkpoint.clone()),
+            _ => None,
+        };
+        self.commit_open_step(checkpoint.as_deref().map(|c| (pane, c)));
         let View::Files { panes, .. } = &mut self.view else {
             return;
         };
         let Some(p) = panes.get_mut(pane) else {
             return;
         };
-        let (before, label) = (p.checkpoint.clone(), p.label.clone());
-        self.record(pane, before, format!("Typing in {label}"));
+        self.open_step = Some((pane, p.checkpoint.clone(), format!("Typing in {}", p.label)));
+        self.redo.clear();
         self.last_edit = (now, pane);
     }
 
@@ -293,6 +371,60 @@ impl Workspace {
         }
     }
 
+    /// Turns the typing burst in progress into a stored edit, now that its final text is known.
+    fn commit_open_step(&mut self, ended: Option<(usize, &str)>) {
+        let Some((pane, before, description)) = self.open_step.take() else {
+            return;
+        };
+        let View::Files { panes, .. } = &self.view else {
+            return;
+        };
+        let Some(p) = panes.get(pane) else {
+            return;
+        };
+        // `ended` names the text the burst really ended with when the pane has been touched since.
+        let after = match ended {
+            Some((ended_pane, text)) if ended_pane == pane => text,
+            _ => p.text.as_str(),
+        };
+        if after != before {
+            let edit = Edit::between(pane, &before, after, description);
+            self.push_undo(edit);
+        }
+    }
+
+    fn push_undo(&mut self, edit: Edit) {
+        self.undo.push(edit);
+        // Bounded by count and by bytes: steps hold only the changed text, not whole files.
+        while self.undo.len() > MAX_UNDO_STEPS
+            || (self.undo.len() > 1
+                && self.undo.iter().map(Edit::bytes).sum::<usize>() > MAX_UNDO_BYTES)
+        {
+            self.undo.remove(0);
+        }
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty() || self.open_step.is_some()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    /// Everything that could be undone, including a typing burst in progress.
+    pub fn history(&self) -> Vec<Edit> {
+        let mut history = self.undo.clone();
+        if let (Some((pane, before, description)), View::Files { panes, .. }) =
+            (&self.open_step, &self.view)
+        {
+            if let Some(p) = panes.get(*pane).filter(|p| p.text != *before) {
+                history.push(Edit::between(*pane, before, &p.text, description.clone()));
+            }
+        }
+        history
+    }
+
     pub fn undo(&mut self) -> Option<String> {
         self.step(true)
     }
@@ -301,21 +433,32 @@ impl Workspace {
     }
 
     fn step(&mut self, back: bool) -> Option<String> {
-        let (from, to) = if back {
-            (&mut self.undo, &mut self.redo)
+        self.commit_open_step(None);
+        let edit = if back {
+            self.undo.pop()
         } else {
-            (&mut self.redo, &mut self.undo)
-        };
-        let (pane, text, description) = from.pop()?;
+            self.redo.pop()
+        }?;
         let View::Files { panes, .. } = &mut self.view else {
             return None;
         };
-        let p = panes.get_mut(pane)?;
-        let current = std::mem::replace(&mut p.text, text);
+        let p = panes.get_mut(edit.pane)?;
+        if !edit.apply(&mut p.text, back) {
+            // The text no longer matches what this step expects (it changed some other way): stop
+            // rather than corrupt it.
+            self.undo.clear();
+            self.redo.clear();
+            return None;
+        }
         p.checkpoint = p.text.clone();
-        to.push((pane, current, description.clone()));
-        self.focused_pane = pane;
+        let description = edit.description.clone();
+        self.focused_pane = edit.pane;
         self.last_edit.0 = f64::NEG_INFINITY;
+        if back {
+            self.redo.push(edit);
+        } else {
+            self.undo.push(edit);
+        }
         Some(description)
     }
 
@@ -404,6 +547,7 @@ pub fn from_paths(id: u64, paths: Vec<PathBuf>) -> Result<Workspace, String> {
             scan_errors: Vec::new(),
             undo: Vec::new(),
             redo: Vec::new(),
+            open_step: None,
             last_edit: (f64::NEG_INFINITY, 0),
         });
     }
@@ -444,6 +588,7 @@ pub fn from_paths(id: u64, paths: Vec<PathBuf>) -> Result<Workspace, String> {
         scan_errors: Vec::new(),
         undo: Vec::new(),
         redo: Vec::new(),
+        open_step: None,
         last_edit: (f64::NEG_INFINITY, 0),
     })
 }
@@ -466,15 +611,19 @@ pub fn reload_workspace(old: &Workspace) -> Result<Workspace, String> {
     new.selected_change = old.selected_change;
     new.selected_entry = old.selected_entry;
     new.focused_pane = old.focused_pane.min(new.pane_count().saturating_sub(1));
-    new.undo = old.undo.clone();
+    new.undo = old.history();
     new.redo = Vec::new();
     if let (View::Files { panes: before, .. }, View::Files { panes: after, .. }) =
         (&old.view, &new.view)
     {
         for (index, (was, now)) in before.iter().zip(after).enumerate() {
             if was.text != now.text {
-                new.undo
-                    .push((index, was.text.clone(), "Reload from disk".into()));
+                new.undo.push(Edit::between(
+                    index,
+                    &was.text,
+                    &now.text,
+                    "Reload from disk".into(),
+                ));
             }
         }
     }
@@ -993,6 +1142,85 @@ mod tests {
         assert_eq!(panes[0].text, "one\nmy edit\n");
         assert_eq!(panes[1].text, "two\n");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn edits_store_only_the_changed_text_and_round_trip_on_any_utf8() {
+        let cases = [
+            ("", ""),
+            ("abc", "abc"),
+            ("abc", "aXc"),
+            ("é", "è"),
+            ("日本語", "日本"),
+            ("a😀b", "a😁b"),
+            ("aaa", "aaaa"),
+            ("line\r\nx\r\n", "line\nx\n"),
+        ];
+        for (before, after) in cases {
+            let edit = Edit::between(0, before, after, String::new());
+            let mut text = after.to_owned();
+            assert!(edit.apply(&mut text, true), "{before:?} <- {after:?}");
+            assert_eq!(text, before);
+            assert!(edit.apply(&mut text, false));
+            assert_eq!(text, after);
+        }
+        let big = "x".repeat(1_000_000);
+        let edit = Edit::between(0, &big, &format!("{big}!"), String::new());
+        assert_eq!(
+            edit.bytes(),
+            1,
+            "a one-byte change costs one byte, not a copy of the file"
+        );
+        // A step that no longer matches the text is refused instead of corrupting it.
+        let mut other = "different".to_owned();
+        assert!(!Edit::between(0, "a", "b", String::new()).apply(&mut other, true));
+        assert_eq!(other, "different");
+    }
+
+    #[test]
+    fn undo_history_is_bounded_by_bytes_and_stays_small_for_small_edits() {
+        // B19: 200 whole-file snapshots of a 16 MB file would be gigabytes.
+        let mut w = Workspace::demo(1);
+        let View::Files { panes, .. } = &mut w.view else {
+            panic!()
+        };
+        let big = "line of text\n".repeat(80_000); // about 1 MB
+        panes[0].text = big.clone();
+        panes[0].saved = big.clone();
+        panes[0].checkpoint = big.clone();
+        for i in 0..100 {
+            let View::Files { panes, .. } = &mut w.view else {
+                panic!()
+            };
+            let before = panes[0].text.clone();
+            panes[0].text.push_str(&format!("edit {i}\n"));
+            w.record(0, before, format!("edit {i}"));
+        }
+        assert!(w.undo.iter().map(Edit::bytes).sum::<usize>() < 10_000);
+        assert_eq!(w.undo.len(), 100);
+        while w.undo().is_some() {}
+        let View::Files { panes, .. } = &w.view else {
+            panic!()
+        };
+        assert_eq!(
+            panes[0].text, big,
+            "every step undone restores the exact text"
+        );
+        // Large edits are dropped oldest-first once the byte cap is passed.
+        for i in 0..40 {
+            let View::Files { panes, .. } = &mut w.view else {
+                panic!()
+            };
+            let before = panes[0].text.clone();
+            panes[0].text = format!("{i}").repeat(1_000_000);
+            w.record(0, before, "big".into());
+        }
+        let total: usize = w.undo.iter().map(Edit::bytes).sum();
+        assert!(
+            total <= MAX_UNDO_BYTES + 2_000_000 && w.undo.len() < 40,
+            "{total} bytes in {} steps",
+            w.undo.len()
+        );
     }
 
     #[test]

@@ -117,8 +117,8 @@ impl QiffApp {
                     self.action(Action::Reload, &ctx);
                 }
                 if files {
-                    let can_undo = !self.workspace().undo.is_empty();
-                    let can_redo = !self.workspace().redo.is_empty();
+                    let can_undo = self.workspace().can_undo();
+                    let can_redo = self.workspace().can_redo();
                     if ui
                         .add_enabled(can_redo, theme::button("Redo"))
                         .on_hover_text("Redo - Ctrl+Shift+Z or Ctrl+Y")

@@ -142,7 +142,7 @@ mod ui_tests {
         );
         app.undo(true);
         assert_eq!(pane_text(&app, 0), original[0], "then the copied one");
-        assert!(app.workspace().undo.is_empty());
+        assert!(!app.workspace().can_undo());
     }
 
     /// B18: a file manager's "Open with" can pass a single path; that opens the start screen with it chosen.
