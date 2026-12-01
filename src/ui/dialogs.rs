@@ -9,19 +9,38 @@ impl QiffApp {
     pub(crate) fn dialogs(&mut self, ctx: &egui::Context) {
         if self.preferences {
             let mut open = true;
+            let before = self.prefs.clone();
+            let mut reset = false;
             egui::Window::new("Preferences").collapsible(false).resizable(false).open(&mut open).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
                 ui.set_min_width(390.0);
-                ui.label(RichText::new("Make the workspace comfortable.").size(13.0).color(muted()));
-                ui.add_space(18.0);
-                if ui.checkbox(&mut self.light, "Use a light interface").changed() { theme::configure(ctx, self.light); }
+                ui.label(RichText::new("Make the workspace comfortable. Saved for your user account.").size(13.0).color(muted()));
+                ui.add_space(14.0);
+                egui::ComboBox::from_label("Theme").selected_text(self.prefs.theme.label()).show_ui(ui, |ui| {
+                    for theme in qiff::prefs::Theme::ALL {
+                        ui.selectable_value(&mut self.prefs.theme, theme, theme.label());
+                    }
+                });
+                let (lo, hi) = qiff::prefs::SCALE_RANGE;
+                ui.add(egui::Slider::new(&mut self.prefs.ui_scale, lo..=hi).text("Interface zoom (Ctrl +/−/0)"));
+                let (lo, hi) = qiff::prefs::FONT_RANGE;
+                ui.add(egui::Slider::new(&mut self.prefs.font_size, lo..=hi).text("Text size in panes"));
                 ui.checkbox(&mut self.wrap, "Wrap long text lines");
+                self.prefs.wrap = self.wrap;
                 let mut map = self.workspace().show_map;
                 if ui.checkbox(&mut map, "Show change overview").changed() { self.workspace_mut().show_map = map; }
                 ui.add_space(10.0);
+                if ui.add(theme::button("Reset to defaults")).clicked() { reset = true; }
+                ui.add_space(6.0);
                 ui.label(RichText::new("Changes are calculated on a background worker. Text files up to 16 MB are supported; binary files and symbolic links are skipped safely.").size(11.0).color(muted()));
             });
+            if reset {
+                self.prefs = qiff::prefs::Prefs::default();
+                self.wrap = false;
+            }
             self.preferences = open;
-            theme::configure(ctx, self.light);
+            if self.prefs != before {
+                self.apply_prefs(ctx);
+            }
         }
         if let Some(pending) = self.pending {
             let (what, verb) = match pending {

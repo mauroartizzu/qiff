@@ -33,7 +33,12 @@ impl eframe::App for QiffApp {
         if self.screenshot {
             ctx.request_repaint();
         }
+        if self.prefs.theme == qiff::prefs::Theme::System && ctx.system_theme() != self.system_theme
+        {
+            self.apply_prefs(ctx);
+        }
         self.shortcuts(ctx);
+        self.menu_bar(ctx);
         self.rail(ctx);
         self.status_bar(ctx);
         match self.nav {
@@ -434,6 +439,36 @@ mod ui_tests {
     }
 
     /// Plan 4.3: every mode and layout draws, mode shortcuts and Esc work, and switching modes never edits text.
+    #[test]
+    fn zoom_keys_and_theme_choice_update_preferences_and_render() {
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_var("QIFF_CONFIG_DIR", dir.path());
+        let ctx = egui::Context::default();
+        let mut app = QiffApp::new(&ctx, None, false);
+        for _ in 0..2 {
+            frame(&mut app, &ctx, vec![]);
+        }
+        let cmd = egui::Modifiers::COMMAND;
+        frame(&mut app, &ctx, vec![key(egui::Key::Equals, cmd)]);
+        assert!((app.prefs.ui_scale - 1.1).abs() < 0.001);
+        frame(&mut app, &ctx, vec![key(egui::Key::Minus, cmd)]);
+        frame(&mut app, &ctx, vec![key(egui::Key::Minus, cmd)]);
+        assert!((app.prefs.ui_scale - 0.9).abs() < 0.001);
+        frame(&mut app, &ctx, vec![key(egui::Key::Num0, cmd)]);
+        assert_eq!(app.prefs.ui_scale, 1.0);
+        for theme in qiff::prefs::Theme::ALL {
+            app.prefs.theme = theme;
+            app.apply_prefs(&ctx);
+            frame(&mut app, &ctx, vec![]);
+        }
+        // The last choice was written to disk.
+        assert_eq!(
+            qiff::prefs::load().theme,
+            qiff::prefs::Theme::HighContrastLight
+        );
+        std::env::remove_var("QIFF_CONFIG_DIR");
+    }
+
     #[test]
     fn modes_switch_by_shortcut_and_esc_without_touching_text() {
         let ctx = egui::Context::default();

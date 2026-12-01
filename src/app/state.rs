@@ -67,7 +67,9 @@ pub struct QiffApp {
     pub(crate) screenshot: bool,
     pub(crate) preferences: bool,
     pub(crate) shortcuts: bool,
-    pub(crate) light: bool,
+    pub(crate) prefs: qiff::prefs::Prefs,
+    /// The OS theme last seen, so "follow the system" can react when it changes.
+    pub(crate) system_theme: Option<egui::Theme>,
     pub(crate) wrap: bool,
     pub(crate) find_open: bool,
     pub(crate) find_text: String,
@@ -99,8 +101,15 @@ pub(crate) struct Conflict {
 
 impl QiffApp {
     pub fn new(ctx: &egui::Context, initial: Option<Vec<PathBuf>>, screenshot: bool) -> Self {
-        let light = std::env::var_os("QIFF_LIGHT").is_some();
-        theme::configure(ctx, light);
+        let mut prefs = if screenshot {
+            qiff::prefs::Prefs::default()
+        } else {
+            qiff::prefs::load()
+        };
+        if std::env::var_os("QIFF_LIGHT").is_some() {
+            prefs.theme = qiff::prefs::Theme::Light;
+        }
+        theme::apply(ctx, &prefs);
         let (job_tx, job_rx) = mpsc::channel::<Job>();
         let (result_tx, result_rx) = mpsc::channel::<JobResult>();
         let repaint = ctx.clone();
@@ -153,8 +162,9 @@ impl QiffApp {
             screenshot,
             preferences: false,
             shortcuts: false,
-            light,
-            wrap: false,
+            wrap: prefs.wrap,
+            system_theme: ctx.system_theme(),
+            prefs,
             find_open: false,
             find_text: String::new(),
             message: None,

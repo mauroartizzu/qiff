@@ -68,3 +68,8 @@ Frame probe after Phase 2: 4x20k files 2.5 ms, folders 0.20 ms.
 | 5.1 editor | done (stage 1-2) | `src/editor.rs` (16, incl. property tests for the incremental line index and caret validity), `the_editor_types_splits_lines_and_undoes_through_real_events`, `a_read_only_pane_ignores_typing...` | Custom virtualised editor replaces `TextEdit` in unwrapped panes. Typing 0.66 ms/frame at 4x20k lines. IME untested on real systems. |
 | Phase 2 follow-up | fixed | `pair_mode_ignores_other_panes_when_aligning_the_pair` | I3 for 3-4 inputs failed on a new seed after the Phase 2 merge: refinement changed the compared pair's alignment. Pair mode now skips refinement. |
 | 5.2-5.4 | not started | | Menu bar, pane footer, themes, preferences, command palette, tabs, drag and drop. |
+
+### Phase 3, stage 2 (first slice): menu bar and persisted preferences
+- `src/prefs.rs`: key=value file, tolerant of bad values, atomic write; 3 unit tests. Theme choice (system/light/dark/high-contrast dark and light), UI zoom, pane font size, wrap. Test: `zoom_keys_and_theme_choice_update_preferences_and_render`.
+- `src/ui/menu.rs`: menu bar with every existing command and its shortcut.
+- Not yet done in 5.2-5.4: pane footer, command palette, keymap presets, side panel/splitters, connectors, tabs reopen, drag and drop, font family and line spacing, AccessKit names, saved regex filters.

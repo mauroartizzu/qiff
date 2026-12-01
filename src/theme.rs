@@ -42,6 +42,27 @@ pub fn ink(c: Color32) -> Color32 {
 }
 
 pub fn configure(ctx: &egui::Context, light: bool) {
+    configure_full(ctx, light, false, crate::prefs::DEFAULT_FONT);
+}
+
+/// Resolves the user's theme choice (System follows the OS, falling back to dark) and applies it.
+pub fn apply(ctx: &egui::Context, prefs: &crate::prefs::Prefs) {
+    use crate::prefs::Theme;
+    let system_light = ctx.system_theme() == Some(egui::Theme::Light);
+    let (light, contrast) = match prefs.theme {
+        Theme::System => (system_light, false),
+        Theme::Light => (true, false),
+        Theme::Dark => (false, false),
+        Theme::HighContrastDark => (false, true),
+        Theme::HighContrastLight => (true, true),
+    };
+    configure_full(ctx, light, contrast, prefs.font_size);
+    if (ctx.zoom_factor() - prefs.ui_scale).abs() > f32::EPSILON {
+        ctx.set_zoom_factor(prefs.ui_scale);
+    }
+}
+
+pub fn configure_full(ctx: &egui::Context, light: bool, contrast: bool, font_size: f32) {
     LIGHT.store(light, std::sync::atomic::Ordering::Relaxed);
     set_bg(light);
     set_rail(light);
@@ -51,6 +72,27 @@ pub fn configure(ctx: &egui::Context, light: bool) {
     set_muted(light);
     set_faint(light);
     set_border(light);
+    if contrast {
+        // Pure black or white with strong edges: at least 7:1 for text.
+        let (bg, rail_c, surface_c, raised_c, text_c, muted_c, faint_c, border_c) = if light {
+            (
+                0xffffff, 0xf0f0f0, 0xffffff, 0xe4e4e4, 0x000000, 0x1a1a1a, 0x333333, 0x000000,
+            )
+        } else {
+            (
+                0x000000, 0x000000, 0x0a0a0a, 0x1e1e1e, 0xffffff, 0xe6e6e6, 0xcccccc, 0xffffff,
+            )
+        };
+        use std::sync::atomic::Ordering::Relaxed;
+        BG.store(bg, Relaxed);
+        RAIL.store(rail_c, Relaxed);
+        SURFACE.store(surface_c, Relaxed);
+        RAISED.store(raised_c, Relaxed);
+        TEXT.store(text_c, Relaxed);
+        MUTED.store(muted_c, Relaxed);
+        FAINT.store(faint_c, Relaxed);
+        BORDER.store(border_c, Relaxed);
+    }
     let mut style = (*ctx.style()).clone();
     ctx.options_mut(|options| {
         options.warn_on_id_clash = false;
@@ -106,7 +148,7 @@ pub fn configure(ctx: &egui::Context, light: bool) {
         ), // dialog titles
         (
             TextStyle::Monospace,
-            FontId::new(12.5, FontFamily::Monospace),
+            FontId::new(font_size, FontFamily::Monospace),
         ),
         (
             TextStyle::Small,

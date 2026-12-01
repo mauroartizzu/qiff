@@ -4,5 +4,6 @@ pub mod diff;
 pub mod editor;
 pub mod icons;
 pub mod model;
+pub mod prefs;
 pub mod text;
 pub mod theme;

@@ -13,6 +13,7 @@ pub(crate) enum Command {
     CopyRight,
     Mode(qiff::diff::CompareMode),
     LeavePair,
+    Zoom(i8),
 }
 
 pub(crate) struct Binding {
@@ -86,6 +87,12 @@ pub(crate) const BINDINGS: &[Binding] = &[
     bind(Key::Num0, ALT_SHIFT, Command::Mode(CompareMode::Chain)),
     bind(Key::G, ALT_SHIFT, Command::Mode(CompareMode::Groups)),
     bind(Key::Escape, Modifiers::NONE, Command::LeavePair),
+    bind(Key::Equals, CMD, Command::Zoom(1)),
+    bind(Key::Plus, CMD, Command::Zoom(1)),
+    bind(Key::Plus, CMD_SHIFT, Command::Zoom(1)),
+    bind(Key::Equals, CMD_SHIFT, Command::Zoom(1)),
+    bind(Key::Minus, CMD, Command::Zoom(-1)),
+    bind(Key::Num0, CMD, Command::Zoom(0)),
 ];
 
 /// Consumes and returns the commands whose keys were pressed. Undo and redo are left alone while
@@ -132,6 +139,7 @@ impl QiffApp {
                 }
                 Command::Mode(mode) => self.set_mode(mode),
                 Command::LeavePair => self.leave_pair(),
+                Command::Zoom(step) => self.zoom(ctx, step),
                 Command::CopyRight => {
                     let focus = self.workspace().focused_pane;
                     if focus + 1 < self.workspace().pane_count() {

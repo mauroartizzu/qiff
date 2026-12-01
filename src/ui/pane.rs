@@ -495,7 +495,7 @@ impl QiffApp {
         } else {
             (gutter + 24.0 + text_w).max(width)
         };
-        let font = FontId::monospace(12.5);
+        let font = FontId::monospace(self.prefs.font_size);
         // Where each buffer line sits among the filler rows; needed to find the caret's row.
         let map = if focused {
             let map_id = egui::Id::new(("qiff-linemap", ws_id, pane));

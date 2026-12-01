@@ -10,6 +10,7 @@ The release workflow publishes the section matching the pushed tag as the GitHub
 - Pair comparison now always equals a plain two-file diff: the extra alignment pass over the other panes could change how the compared pair lined up, and copying hunks then never finished.
 
 ### Added
+- Menu bar (File, Edit, View, Compare, Window, Help) with shortcuts shown. Preferences are now saved per user (`prefs.conf` in the platform config folder, or `QIFF_CONFIG_DIR`) with a reset button: theme (follow the system, light, dark, two high-contrast), interface zoom (Ctrl/Cmd +, −, 0), text size in panes, and line wrapping.
 - Comparison modes: Reference A-D, Pair (any two panes, including B and C), Chain and Groups, from the new Compare menu or Alt+Shift+1-4, 0, G. Esc leaves a pair. Pair mode has Focus and Context layouts. Switching modes never edits a file.
 - Ctrl+click two pane headers to compare just those two; drag a header to reorder the panes; Swap panes in the Compare menu.
 - Matrix: differing hunks and matching lines for every pair of inputs; click a cell to open that pair.

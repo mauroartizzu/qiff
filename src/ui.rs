@@ -2,6 +2,7 @@ mod change_list;
 mod dialogs;
 mod file_view;
 mod folder_view;
+mod menu;
 mod overview;
 pub(crate) mod pane;
 mod rail;

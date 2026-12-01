@@ -58,6 +58,34 @@ impl QiffApp {
         }
     }
 
+    /// Re-applies theme, zoom and font after a preference changed, and saves the file.
+    pub(crate) fn apply_prefs(&mut self, ctx: &egui::Context) {
+        self.prefs.wrap = self.wrap;
+        qiff::theme::apply(ctx, &self.prefs);
+        self.system_theme = ctx.system_theme();
+        if !self.screenshot {
+            if let Err(error) = qiff::prefs::save(&self.prefs) {
+                self.message = Some((
+                    format!(
+                        "Could not save preferences: {error}. Check that the folder is writable."
+                    ),
+                    std::time::Instant::now(),
+                ));
+            }
+        }
+    }
+
+    pub(crate) fn zoom(&mut self, ctx: &egui::Context, step: i8) {
+        let (lo, hi) = qiff::prefs::SCALE_RANGE;
+        let scale = if step == 0 {
+            1.0
+        } else {
+            (self.prefs.ui_scale + 0.1 * f32::from(step)).clamp(lo, hi)
+        };
+        self.prefs.ui_scale = (scale * 100.0).round() / 100.0;
+        self.apply_prefs(ctx);
+    }
+
     /// Close a tab; with unsaved edits (and no `force`) ask first. Closing the last tab opens the start screen.
     pub(crate) fn close_workspace(&mut self, index: usize, force: bool) {
         let Some(workspace) = self.workspaces.get(index) else {

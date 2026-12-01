@@ -63,7 +63,7 @@ impl QiffApp {
         let body_h = area.height() - header_h;
 
         // Row geometry shared by every pane so lines stay aligned and scrolling stays in sync.
-        let font = FontId::monospace(12.5);
+        let font = FontId::monospace(self.prefs.font_size);
         let (line_h, char_w) = ui.fonts(|f| {
             (
                 (f.row_height(&font) + 5.0).round(),
